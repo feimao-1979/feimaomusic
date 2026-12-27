@@ -2245,27 +2245,38 @@ class MusicDLApp(QWidget):
     def _install_update(self):
         try:
             if FROZEN:
+                import io
+                import zipfile
                 info = requests.get(LATEST_API, timeout=10,
                                     headers={"Accept": "application/vnd.github+json"}).json()
                 asset = next((a for a in info.get("assets", [])
-                              if a["name"].lower().endswith(".exe")), None)
+                              if a["name"].lower().endswith(".zip")), None)
                 if not asset:
                     QDesktopServices.openUrl(QUrl(RELEASES_URL))
                     return
-                resp = requests.get(asset["browser_download_url"], timeout=60, stream=True)
+                resp = requests.get(asset["browser_download_url"], timeout=180, stream=True)
                 resp.raise_for_status()
-                target = os.path.abspath(sys.executable)
-                tmp = target + ".new"
-                with open(tmp, "wb") as f:
-                    for chunk in resp.iter_content(1024 * 256):
-                        if chunk:
-                            f.write(chunk)
-                old = target + ".old"
-                if os.path.exists(old):
-                    os.remove(old)
-                os.replace(target, old)
-                os.replace(tmp, target)
-                subprocess.Popen([target], cwd=DATA_ROOT)
+                archive = zipfile.ZipFile(io.BytesIO(resp.content))
+                core = os.path.abspath(sys.executable)
+                base = os.path.dirname(core)
+                launcher = os.path.join(os.path.dirname(base), "肥猫music.exe")
+                pairs = [("肥猫music/FeiMaoMusic.exe", core)]
+                if os.path.isfile(launcher):
+                    pairs.append(("肥猫music.exe", launcher))
+                for arc_name, target in pairs:
+                    data = archive.read(arc_name)
+                    if len(data) < 10000:
+                        raise RuntimeError("更新包内容无效")
+                    tmp = target + ".new"
+                    with open(tmp, "wb") as f:
+                        f.write(data)
+                    old = target + ".old"
+                    if os.path.exists(old):
+                        os.remove(old)
+                    os.replace(target, old)
+                    os.replace(tmp, target)
+                subprocess.Popen([launcher if os.path.isfile(launcher) else core],
+                                 cwd=os.path.dirname(launcher) if os.path.isfile(launcher) else base)
             else:
                 resp = requests.get(UPDATE_FILE_API, timeout=10,
                                     headers={"Accept": "application/vnd.github+json"})
