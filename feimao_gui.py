@@ -2049,17 +2049,15 @@ class AudioPlayer(QObject):
         self._player.stateChanged.connect(self.stateChanged)
         self._player.error.connect(self.error)
         self._player.mediaStatusChanged.connect(self.mediaStatusChanged)
+        self._player.error.connect(self._on_media_error)
+        self._raw_url = ""
 
     def setPlaylist(self, playlist):
         self._playlist = playlist
         self._playlist.currentIndexChanged.connect(self._on_playlist_index)
 
-    def _resolve_media_url(self, url):
-        if not url.startswith("file:"):
-            return url
+    def _decode_url(self, url):
         path = QUrl(url).toLocalFile()
-        if not os.path.isfile(path) or path.lower().endswith(".wav"):
-            return url
         os.makedirs(self._cache_dir, exist_ok=True)
         st = os.stat(path)
         key = hashlib.md5(
@@ -2071,6 +2069,35 @@ class AudioPlayer(QObject):
             decode_to_wav(path, tmp, self._effect)
             os.replace(tmp, wav_path)
         return QUrl.fromLocalFile(wav_path).toString()
+
+    def _resolve_media_url(self, url):
+        if not url.startswith("file:"):
+            return url
+        path = QUrl(url).toLocalFile()
+        if not os.path.isfile(path) or path.lower().endswith(".wav"):
+            return url
+        if self._effect == "原声":
+            return url  # 原声直接播放，避免整曲解码造成切歌卡顿
+        return self._decode_url(url)
+
+    def _on_media_error(self, err):
+        """原声直接播放遇到 Qt 不支持的格式时，自动回退到 ffmpeg 解码为 WAV。"""
+        if err not in (QMediaPlayer.FormatError, QMediaPlayer.ResourceError):
+            return
+        url = self._raw_url
+        if not url or not url.startswith("file:"):
+            return
+        self._raw_url = ""
+        try:
+            playable = self._decode_url(url)
+        except Exception as exc:
+            self._error_string = str(exc)[:300]
+            self.error.emit(err)
+            return
+        self._generation += 1
+        gen = self._generation
+        self._player.stop()
+        QTimer.singleShot(60, lambda: self._load_after_stop(gen, playable))
 
     def set_effect(self, name):
         """切换音效并重新加载当前歌曲（保持播放位置）。"""
@@ -2111,6 +2138,7 @@ class AudioPlayer(QObject):
             return
         media = self._playlist.currentMedia()
         url = media.canonicalUrl().toString() if media else ""
+        self._raw_url = url
         self._error_string = ""
         try:
             playable = self._resolve_media_url(url)
@@ -2299,6 +2327,27 @@ class MusicDLApp(QWidget):
             QMessageBox.warning(self, "更新失败",
                                 f"自动更新失败：{str(exc)[:200]}\n请稍后重试。")
             return
+        QApplication.quit()
+
+    def closeEvent(self, event):
+        try:
+            for w in (self.search_worker, self.download_worker, self._lyric_worker):
+                if w is not None and w.isRunning():
+                    w.quit()
+                    if not w.wait(1500):
+                        w.terminate()
+                        w.wait(500)
+            for w in getattr(self, "_meta_workers", []):
+                if w is not None and w.isRunning():
+                    w.quit()
+                    if not w.wait(1000):
+                        w.terminate()
+            self.player.stop()
+            if not getattr(self, "_loading_playlist", False):
+                self._save_playlist()
+        except Exception:
+            pass
+        event.accept()
         QApplication.quit()
 
     @staticmethod
