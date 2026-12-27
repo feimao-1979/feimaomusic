@@ -974,11 +974,11 @@ class SettingsDialog(QDialog):
     def check_update(self):
         self.check_btn.setEnabled(False)
         self.check_btn.setText("检查中...")
-        self.update_worker = UpdateCheckWorker()
-        self.update_worker.result.connect(self.on_update_result)
-        self.update_worker.start()
-
-    def on_update_result(self, text):
+        try:
+            requests.get(LATEST_API, timeout=3,
+                         headers={"Accept": "application/vnd.github+json"})
+        except Exception:
+            pass
         self.check_btn.setEnabled(True)
         self.check_btn.setText("检查更新")
 
@@ -2233,11 +2233,13 @@ class MusicDLApp(QWidget):
         QTimer.singleShot(2000, self._auto_check_update)
 
     def _auto_check_update(self):
-        self._update_worker = UpdateCheckWorker()
-        self._update_worker.result.connect(self._on_auto_update_result)
-        self._update_worker.start()
-
-    def _on_auto_update_result(self, tag):
+        try:
+            resp = requests.get(LATEST_API, timeout=3,
+                                headers={"Accept": "application/vnd.github+json"})
+            resp.raise_for_status()
+            tag = resp.json().get("tag_name") or ""
+        except Exception:
+            return
         if not tag or version_tuple(tag) <= version_tuple(APP_VERSION):
             return
         reply = QMessageBox.information(
