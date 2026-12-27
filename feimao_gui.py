@@ -12,8 +12,121 @@ import sys
 import tempfile
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import socket
 
+
+def _force_ipv4_dns():
+    """Prefer IPv4 addresses on networks where IPv6 DNS resolves but IPv6 has no route.
+
+    Without this, requests/urllib3 tries the unreachable IPv6 address first and
+    stalls ~3s per HTTP call before falling back to IPv4, making song searches
+    take 1-2 minutes while another PC on the same LAN finishes in seconds.
+    """
+    if os.environ.get("FEIMAO_DISABLE_IPV4_PATCH") == "1":
+        return
+    original = socket.getaddrinfo
+
+    def _ipv4_first(host, port, family=0, type=0, proto=0, flags=0):
+        try:
+            results = original(host, port, socket.AF_INET, type, proto, flags)
+            if results:
+                return results
+        except (OSError, UnicodeError):
+            pass
+        return original(host, port, family, type, proto, flags)
+
+    socket.getaddrinfo = _ipv4_first
+
+
+_force_ipv4_dns()
+
+import time
+import threading
 import requests
+from urllib.parse import urlparse
+
+
+def _install_fast_parser_networking():
+    """Cap timeouts and short-circuit dead third-party parser APIs.
+
+    musicdl tries ~30 third-party lyric/download resolver endpoints sequentially
+    with timeout=10. Several of those hosts are dead on some networks and burn
+    10s each before reaching a healthy 0.3s endpoint. Cap resolver timeouts to
+    2.5s and temporarily skip hosts that fail twice in a row.
+    """
+    if os.environ.get("FEIMAO_DISABLE_FAST_API") == "1":
+        return
+
+    hosts = set()
+    sources_dir = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "musicdl", "modules", "sources"
+    )
+    if os.path.isdir(sources_dir):
+        try:
+            for name in os.listdir(sources_dir):
+                if not name.endswith(".py"):
+                    continue
+                with open(os.path.join(sources_dir, name), encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if "timeout=10" in line:
+                            for m in re.finditer(r"https?://([A-Za-z0-9._-]+)", line):
+                                hosts.add(m.group(1).lower())
+        except OSError:
+            pass
+    # Fallback for packaged builds where source files are not shipped
+    hosts |= {
+        "ncm.kangqiovo.com", "api.chksz.com", "xwl.vincentzyu233.cn",
+        "music.qinglvai.top", "api.bileizhen.top",
+    }
+    if not hosts:
+        return
+
+    orig_request = requests.sessions.Session.request
+    lock = threading.Lock()
+    fail_counts = {}
+    dead_hosts = {}
+    fast_timeout = 2.5
+    dead_ttl = 60.0
+
+    def _fast_request(self, method, url, **kwargs):
+        host = (urlparse(url).hostname or "").lower()
+        if host in dead_hosts:
+            if time.time() - dead_hosts[host] < dead_ttl:
+                raise requests.exceptions.ConnectionError(
+                    f"skip dead parser host: {host}"
+                )
+            with lock:
+                dead_hosts.pop(host, None)
+                fail_counts.pop(host, None)
+        if host in hosts:
+            timeout = kwargs.get("timeout")
+            if timeout is None:
+                kwargs["timeout"] = fast_timeout
+            elif isinstance(timeout, (int, float)):
+                kwargs["timeout"] = min(timeout, fast_timeout)
+            elif isinstance(timeout, tuple):
+                kwargs["timeout"] = tuple(min(float(x), fast_timeout) for x in timeout)
+        try:
+            resp = orig_request(self, method, url, **kwargs)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            if host in hosts:
+                with lock:
+                    n = fail_counts.get(host, 0) + 1
+                    fail_counts[host] = n
+                    if n >= 2:
+                        dead_hosts[host] = time.time()
+            raise
+        else:
+            if host in hosts:
+                with lock:
+                    fail_counts.pop(host, None)
+                    dead_hosts.pop(host, None)
+            return resp
+
+    requests.sessions.Session.request = _fast_request
+
+
+_install_fast_parser_networking()
 from PyQt5.QtCore import (
     Qt, QSize, QEvent, QObject, QThread, pyqtSignal, QUrl, QTimer, QRectF, QPoint, QPointF,
     QMimeData, QItemSelection, QItemSelectionModel, QBuffer, QPropertyAnimation, QEasingCurve,
@@ -39,7 +152,7 @@ ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 DATA_ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else ROOT
 ASSETS_DIR = os.path.join(ROOT, "assets")
 APP_NAME = "肥猫music"
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 APP_REPO = "feimao-1979/feimaomusic"
 ICON_FILE = os.path.join(ASSETS_DIR, "feimao-studio.ico")
 AVATAR_FILE = os.path.join(ASSETS_DIR, "feimao-icon.png")
@@ -471,14 +584,6 @@ QPushButton#pl_del_btn {
     min-height: 30px; max-height: 30px;
 }
 QPushButton#pl_del_btn:hover { background: %(soft_hover)s; color: #FF6B6B; }
-QPushButton#pl_folder_toggle, QPushButton#pl_folder_play {
-    background: transparent; border: none; border-radius: 6px;
-    color: #000000; font-size: 18px; font-weight: 700; padding: 0;
-    min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px;
-}
-QPushButton#pl_folder_toggle:hover, QPushButton#pl_folder_play:hover {
-    background: %(soft_hover)s;
-}
 QPushButton#nav_btn:checked { background: %(chip_checked_bg)s; color: %(accent)s; }
 QPushButton#extra_btn {
     background: transparent; border: none; border-radius: 6px;
@@ -1490,20 +1595,23 @@ class PlaylistItemWidget(QWidget):
 
     clicked = pyqtSignal()
     cover_clicked = pyqtSignal()
+    dot_clicked = pyqtSignal()
 
     def __init__(self, title, singer, cover_pixmap=None, album="", on_delete=None,
                  song_index=None, on_drop_song=None, drop_folder=None,
                  get_drag_indexes=None, on_select_range=None, on_select_start=None,
-                 parent=None):
+                 on_drag_begin=None, parent=None):
         super().__init__(parent)
         self._song_index = song_index
         self._drag_start = None
+        self._drag_selected = set()
         self._on_drop_song = on_drop_song
         self._drop_folder = drop_folder
         self._folder = drop_folder
         self._get_drag_indexes = get_drag_indexes
         self._on_select_range = on_select_range
         self._on_select_start = on_select_start
+        self._on_drag_begin = on_drag_begin
         self._hover = False
         if on_drop_song is not None:
             self.setAcceptDrops(True)
@@ -1511,6 +1619,8 @@ class PlaylistItemWidget(QWidget):
         h = QHBoxLayout(self)
         h.setContentsMargins(8, 4, 8, 4)
         h.setSpacing(10)
+        # 左侧圆形选择点占位（未选中空心，选中绿色实心）
+        h.addSpacing(22)
 
         # Cover thumbnail (small rounded square); click to replace this song's cover
         cover_label = QLabel()
@@ -1529,20 +1639,28 @@ class PlaylistItemWidget(QWidget):
 
         # Text info
         text_v = QVBoxLayout()
-        text_v.setSpacing(2)
+        text_v.setContentsMargins(0, 0, 0, 0)
+        text_v.setSpacing(0)
         title_lbl = QLabel(title)
         title_lbl.setObjectName("pl_item_title")
         title_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
-        title_lbl.setStyleSheet("font-size: 20px; font-weight: 500; color: #000000;")
+        title_lbl.setFixedHeight(22)
+        title_lbl.setStyleSheet("font-size: 16px; font-weight: 500; color: #000000;")
+        self._title_label = title_lbl
         sub = str(singer or album or "").strip()
         singer_lbl = QLabel(sub)
         singer_lbl.setObjectName("pl_item_singer")
         singer_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
-        singer_lbl.setStyleSheet("font-size: 18px; color: #000000;")
+        singer_lbl.setFixedHeight(20)
+        singer_lbl.setStyleSheet("font-size: 14px; color: #000000;")
+        self._singer_label = singer_lbl
+        text_v.addSpacing(15)
         text_v.addWidget(title_lbl)
         if sub:
             text_v.addWidget(singer_lbl)
+        text_v.addStretch(1)
         h.addLayout(text_v, 1)
+        h.setAlignment(text_v, Qt.AlignTop)
 
         del_btn = QPushButton("×", objectName="pl_del_btn")
         del_btn.setToolTip("从播放列表移除")
@@ -1563,14 +1681,37 @@ class PlaylistItemWidget(QWidget):
             return None
         return lw.itemWidget(li)
 
+    def _is_dot_area(self, pos):
+        return 4 <= pos.x() <= 32 and abs(pos.y() - self.height() / 2) <= 16
+
+    def _is_text_area(self, pos):
+        for lbl in (getattr(self, "_title_label", None), getattr(self, "_singer_label", None)):
+            if lbl is not None and lbl.geometry().contains(pos):
+                return True
+        return False
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._drag_start = event.pos()
             self._dragging = False
-            if self._song_index is not None and self._on_select_start:
+            self._range_dragged = False
+            self._dot_pressed = self._is_dot_area(event.pos())
+            # 普通点击只播放，不改动已固定的选择；Shift/Ctrl 点击才做范围/多选
+            mods = event.modifiers()
+            if (not self._dot_pressed and self._song_index is not None
+                    and self._on_select_start
+                    and (mods & (Qt.ShiftModifier | Qt.ControlModifier))):
                 self._on_select_start(self._song_index)
+            # 记录按下瞬间已选中的歌曲，避免拖动途中范围选择污染拖拽内容
+            if self._dot_pressed:
+                self._drag_selected = {self._song_index}
+            else:
+                self._drag_selected = set(self._get_drag_indexes()) if self._get_drag_indexes else set()
             # Accept press so Qt grabs the mouse for this row; then all
             # subsequent mouse moves (up or down) are delivered here.
+            event.accept()
+            return
+        if event.button() == Qt.RightButton:
             event.accept()
             return
         super().mousePressEvent(event)
@@ -1586,10 +1727,12 @@ class PlaylistItemWidget(QWidget):
                 and target._folder != self._folder
                 and target._song_index != self._song_index)
             if moving_to_folder:
-                checked = self._get_drag_indexes() if self._get_drag_indexes else []
+                checked = sorted(self._drag_selected)
                 if self._song_index not in checked or not checked:
                     checked = [self._song_index]
-                payload = ",".join(str(i) for i in sorted(checked))
+                if self._on_drag_begin:
+                    self._on_drag_begin(sorted(self._drag_selected))
+                payload = ",".join(str(i) for i in checked)
                 self._dragging = True
                 drag = QDrag(self)
                 mime = QMimeData()
@@ -1605,22 +1748,33 @@ class PlaylistItemWidget(QWidget):
                 if self._on_select_range:
                     self._on_select_range(
                         target._song_index, bool(event.modifiers() & Qt.ControlModifier))
+                    self._range_dragged = True
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
-            if not getattr(self, "_dragging", False):
-                start = getattr(self, "_drag_start", None)
-                cover = getattr(self, "_cover_label", None)
-                if (start is not None and cover is not None
-                        and cover.geometry().contains(start)
-                        and (event.pos() - start).manhattanLength() < 8):
-                    self.cover_clicked.emit()
-                else:
-                    self.clicked.emit()
+            start = getattr(self, "_drag_start", None)
+            if (not getattr(self, "_dragging", False)
+                    and not getattr(self, "_range_dragged", False)
+                    and start is not None):
+                mods = event.modifiers()
+                short_click = (event.pos() - start).manhattanLength() < 8
+                if (not (mods & (Qt.ShiftModifier | Qt.ControlModifier))
+                        and short_click
+                        and (getattr(self, "_dot_pressed", False)
+                             or self._is_text_area(start))):
+                    self.dot_clicked.emit()
+                elif not (mods & Qt.ShiftModifier):
+                    cover = getattr(self, "_cover_label", None)
+                    if cover is not None and cover.geometry().contains(start) and short_click:
+                        self.cover_clicked.emit()
+                    else:
+                        self.clicked.emit()
             self._drag_start = None
+            self._dot_pressed = False
+            self._range_dragged = False
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -1651,7 +1805,7 @@ class PlaylistItemWidget(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        """Draw selection / drop highlight background."""
+        """Draw selection / drop highlight background and the circular select dot."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         rect = self.rect()
@@ -1666,37 +1820,89 @@ class PlaylistItemWidget(QWidget):
             p.setBrush(color)
             p.setPen(Qt.NoPen)
             p.drawRoundedRect(rect.adjusted(4, 1, -4, -1), 8, 8)
+        checked = bool(self.property("range_selected"))
+        if checked:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#22C55E"))
+        else:
+            p.setPen(QPen(QColor("#B8AFA5"), 2))
+            p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPoint(18, rect.center().y()), 6, 6)
         p.end()
         super().paintEvent(event)
+
+
+class FolderPlayButton(QPushButton):
+    """歌库夹播放键：橙色圆形 + 居中白色三角。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(24, 24)
+        self.setCursor(QCursor(Qt.PointingHandCursor))
+        self._hover = False
+
+    def enterEvent(self, event):
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#DF761E" if self._hover else "#F28C38"))
+        p.drawEllipse(rect.adjusted(1, 1, -1, -1))
+        # 三角形左侧面积偏大，向右下做视觉补偿使重心落在圆心
+        cx, cy = rect.center().x() + 1.5, rect.center().y() + 1.0
+        tri = QPainterPath()
+        tri.moveTo(cx - 3, cy - 6)
+        tri.lineTo(cx + 5, cy)
+        tri.lineTo(cx - 3, cy + 6)
+        tri.closeSubpath()
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawPath(tri)
 
 
 class LibraryFolderHeader(QFrame):
     """歌库夹分组头：可折叠、播放夹内歌曲、接收拖拽进来的歌曲。"""
 
     def __init__(self, name, count, on_drop_song, on_delete=None, on_toggle=None,
-                 on_play=None, collapsed=False, parent=None):
+                 on_play=None, collapsed=False, on_rename=None, drop_target=None,
+                 parent=None):
         super().__init__(parent)
         self.folder_name = name
+        self._drop_target = name if drop_target is None else drop_target
         self.setAcceptDrops(True)
-        self.setFixedHeight(46)
+        self.setFixedHeight(40)
         self._on_drop_song = on_drop_song
         self._on_toggle = on_toggle
+        self._on_rename = on_rename
+        self._toggle_timer = None
+        if on_toggle:
+            self._toggle_timer = QTimer(self)
+            self._toggle_timer.setSingleShot(True)
+            self._toggle_timer.timeout.connect(on_toggle)
         self._hover = False
         h = QHBoxLayout(self)
-        h.setContentsMargins(8, 2, 8, 2)
-        h.setSpacing(4)
-        if on_toggle:
-            toggle_btn = QPushButton("▸" if collapsed else "▾", objectName="pl_folder_toggle")
-            toggle_btn.setToolTip("收起/展开歌库夹")
-            toggle_btn.clicked.connect(lambda _checked=False, cb=on_toggle: cb())
-            h.addWidget(toggle_btn)
+        h.setContentsMargins(6, 2, 8, 2)
+        h.setSpacing(0)
         if on_play:
-            play_btn = QPushButton("▶", objectName="pl_folder_play")
+            play_btn = FolderPlayButton()
             play_btn.setToolTip("只播放该歌库夹内的歌曲")
             play_btn.clicked.connect(lambda _checked=False, cb=on_play: cb())
             h.addWidget(play_btn)
-        lbl = QLabel(f"📁 {name} ({count} 首)")
-        lbl.setStyleSheet("font-size: 18px; font-weight: 700; color: #000000;")
+            h.addSpacing(14)
+        icon_lbl = QLabel("📁")
+        icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        h.addWidget(icon_lbl)
+        h.addSpacing(11)
+        lbl = QLabel(f"{name} ({count} 首)", objectName="hint")
         lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         h.addWidget(lbl)
         h.addStretch()
@@ -1706,10 +1912,21 @@ class LibraryFolderHeader(QFrame):
             del_btn.clicked.connect(lambda _checked=False, cb=on_delete: cb())
             h.addWidget(del_btn)
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self._on_toggle and self.childAt(event.pos()) is None:
-            self._on_toggle()
-        super().mousePressEvent(event)
+    def mouseReleaseEvent(self, event):
+        # 松开后再延迟收放，给双击留出完整判定窗口，避免控件提前重建
+        if (event.button() == Qt.LeftButton and self._toggle_timer
+                and self.childAt(event.pos()) is None):
+            self._toggle_timer.start(QApplication.doubleClickInterval() + 150)
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self._on_rename:
+            if self._toggle_timer:
+                self._toggle_timer.stop()
+            self._on_rename()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def dragEnterEvent(self, event):
         text = event.mimeData().text() if event.mimeData().hasText() else ""
@@ -1731,7 +1948,7 @@ class LibraryFolderHeader(QFrame):
         text = event.mimeData().text() if event.mimeData().hasText() else ""
         indexes = parse_song_drag_indexes(text)
         if indexes:
-            self._on_drop_song(indexes, self.folder_name)
+            self._on_drop_song(indexes, self._drop_target)
             event.acceptProposedAction()
         self._hover = False
         self.update()
@@ -2877,6 +3094,20 @@ class MusicDLApp(QWidget):
                 if self.player.duration() > 0:
                     self.player.setPosition(int(val / 1000 * self.player.duration()))
             return False
+        pw = getattr(self, "playlist_widget", None)
+        if (pw is not None and event.type() == QEvent.MouseButtonDblClick
+                and event.button() == Qt.LeftButton):
+            header = obj if isinstance(obj, LibraryFolderHeader) else None
+            if header is None and obj is pw.viewport():
+                item = pw.itemAt(event.pos())
+                w = pw.itemWidget(item) if item is not None else None
+                header = w if isinstance(w, LibraryFolderHeader) else None
+            if header is not None:
+                if header._toggle_timer:
+                    header._toggle_timer.stop()
+                if header.folder_name != "未分类":
+                    self.rename_library_folder(header.folder_name)
+                return True
         if isinstance(obj, QWidget) and obj.window() is self:
             drawer = getattr(self, "playlist_drawer", None)
             if drawer is not None:
@@ -2961,7 +3192,7 @@ class MusicDLApp(QWidget):
 
         self.playlist_widget = QListWidget(objectName="playlist_list")
         self.playlist_widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.playlist_widget.setSpacing(10)
+        self.playlist_widget.setSpacing(2)
         self.playlist_widget.setContextMenuPolicy(Qt.CustomContextMenu)
         self.playlist_widget.customContextMenuRequested.connect(self.show_playlist_menu)
         self.playlist_widget.itemSelectionChanged.connect(self._sync_playlist_selection_visual)
@@ -3040,10 +3271,12 @@ class MusicDLApp(QWidget):
             drop_folder=item.get("folder", ""),
             get_drag_indexes=self._selected_song_indexes,
             on_select_range=self._on_playlist_range_select,
-            on_select_start=self._on_playlist_select_start)
+            on_select_start=self._on_playlist_select_start,
+            on_drag_begin=self._on_playlist_drag_begin)
         if index is not None:
             widget.clicked.connect(lambda i=index: self._play_playlist_index(i))
             widget.cover_clicked.connect(lambda i=index: self.change_song_cover(i))
+            widget.dot_clicked.connect(lambda i=index: self._toggle_playlist_song_selection(i))
         return widget
 
     def _selected_song_indexes(self):
@@ -3056,38 +3289,49 @@ class MusicDLApp(QWidget):
         return sorted(indexes)
 
     def _on_playlist_select_start(self, index):
-        """Anchor a hold-drag selection on the exact song that was pressed."""
+        """Anchor a hold-drag / Shift-click selection on the exact song that was pressed."""
+        mods = QApplication.keyboardModifiers()
+        shift = bool(mods & Qt.ShiftModifier)
+        ctrl = bool(mods & Qt.ControlModifier)
+        anchor = getattr(self, "_selection_anchor", None)
+        if shift and anchor is not None:
+            self._on_playlist_range_select(index, additive=ctrl, same_folder_only=False)
+            return
         self._selection_anchor = index
         row = self._index_to_row.get(index)
         if row is not None:
-            ctrl = QApplication.keyboardModifiers() & Qt.ControlModifier
             flags = (QItemSelectionModel.Select if ctrl
                      else QItemSelectionModel.ClearAndSelect) | QItemSelectionModel.Rows
             self.playlist_widget.selectionModel().select(
                 self.playlist_widget.model().index(row, 0), flags)
 
-    def _on_playlist_range_select(self, target_index, additive=False):
-        """Hold-drag selection: highlight all songs from anchor to target."""
+    def _on_playlist_range_select(self, target_index, additive=False, same_folder_only=True):
+        """Hold-drag or Shift-click: highlight all song rows from anchor to target."""
         anchor = getattr(self, "_selection_anchor", None)
         if anchor is None or anchor == target_index:
             return
         if not (0 <= anchor < len(self.playlist_items)) or not (
                 0 <= target_index < len(self.playlist_items)):
             return
-        folder = self.playlist_items[anchor].get("folder", "")
-        if self.playlist_items[target_index].get("folder", "") != folder:
+        a_row = self._index_to_row.get(anchor)
+        t_row = self._index_to_row.get(target_index)
+        if a_row is None or t_row is None:
             return
-        lo, hi = sorted((anchor, target_index))
+        folder = self.playlist_items[anchor].get("folder", "")
+        if same_folder_only and self.playlist_items[target_index].get("folder", "") != folder:
+            return
+        lo, hi = sorted((a_row, t_row))
         flags = QItemSelectionModel.Select if additive else QItemSelectionModel.ClearAndSelect
         flags |= QItemSelectionModel.Rows
         selection = QItemSelection()
-        for i in range(lo, hi + 1):
-            if self.playlist_items[i].get("folder", "") != folder:
+        for row in range(lo, hi + 1):
+            idx = self._row_to_index.get(row)
+            if idx is None:
                 continue
-            row = self._index_to_row.get(i)
-            if row is not None:
-                model_idx = self.playlist_widget.model().index(row, 0)
-                selection.select(model_idx, model_idx)
+            if same_folder_only and self.playlist_items[idx].get("folder", "") != folder:
+                continue
+            model_idx = self.playlist_widget.model().index(row, 0)
+            selection.select(model_idx, model_idx)
         if not selection.isEmpty():
             self.playlist_widget.selectionModel().select(selection, flags)
 
@@ -3098,6 +3342,29 @@ class MusicDLApp(QWidget):
             if isinstance(w, PlaylistItemWidget):
                 w.setProperty("range_selected", li.isSelected())
                 w.update()
+        self._update_delete_checked_button()
+
+    def _toggle_playlist_song_selection(self, index):
+        """Toggle one song's selection when its circular dot is clicked."""
+        row = self._index_to_row.get(index)
+        if row is None:
+            return
+        self._selection_anchor = index
+        flags = QItemSelectionModel.Toggle | QItemSelectionModel.Rows
+        self.playlist_widget.selectionModel().select(
+            self.playlist_widget.model().index(row, 0), flags)
+
+    def _on_playlist_drag_begin(self, indexes):
+        """Restore the fixed selection before drag, clearing drag-over highlights."""
+        model = self.playlist_widget.model()
+        selection = QItemSelection()
+        for idx in indexes:
+            row = self._index_to_row.get(idx)
+            if row is not None:
+                model_idx = model.index(row, 0)
+                selection.select(model_idx, model_idx)
+        self.playlist_widget.selectionModel().select(
+            selection, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
 
     def _update_delete_checked_button(self):
         btn = getattr(self, "delete_checked_btn", None)
@@ -3204,17 +3471,17 @@ class MusicDLApp(QWidget):
         self.set_status(f"已更换「{item.get('title', '歌曲')}」的封面")
 
     def _add_folder_header(self, name, count, on_delete=None, drop_folder=None,
-                           collapsed=False, on_play=None, on_toggle=None):
+                           collapsed=False, on_play=None, on_toggle=None, on_rename=None):
         """Insert a drop-enabled library folder header row."""
         target = name if drop_folder is None else drop_folder
         header = LibraryFolderHeader(
             name, count,
             on_drop_song=lambda idxs, _n, t=target: self._on_drop_songs_to_folder(idxs, t),
             on_delete=on_delete, on_toggle=on_toggle, on_play=on_play,
-            collapsed=collapsed)
+            on_rename=on_rename, drop_target=target, collapsed=collapsed)
         list_item = QListWidgetItem()
         list_item.setFlags(Qt.NoItemFlags)
-        list_item.setSizeHint(QSize(0, 46))
+        list_item.setSizeHint(QSize(0, 40))
         self.playlist_widget.addItem(list_item)
         self.playlist_widget.setItemWidget(list_item, header)
 
@@ -3283,7 +3550,8 @@ class MusicDLApp(QWidget):
                 name, len(songs), collapsed=collapsed,
                 on_delete=lambda n=name: self.delete_library_folder(n),
                 on_play=lambda n=name: self._play_folder(n),
-                on_toggle=lambda n=name: self._toggle_folder_collapse(n))
+                on_toggle=lambda n=name: self._toggle_folder_collapse(n),
+                on_rename=lambda n=name: self.rename_library_folder(n))
             if not collapsed:
                 for i, item in songs:
                     self._append_playlist_song_row(i, item)
@@ -4399,7 +4667,6 @@ class MusicDLApp(QWidget):
             row = self._index_to_row.get(index)
             if row is not None:
                 self.playlist_widget.setCurrentRow(row)
-                self.playlist_widget.clearSelection()
             self._update_playlist_highlight(index)
             self._update_song_display(index)
         elif self.playlist.isEmpty():
@@ -4575,17 +4842,20 @@ class MusicDLApp(QWidget):
 
     def show_playlist_menu(self, pos):
         item = self.playlist_widget.itemAt(pos)
-        if item is None:
-            return
-        widget = self.playlist_widget.itemWidget(item)
+        widget = self.playlist_widget.itemWidget(item) if item is not None else None
         menu = QMenu(self)
         if isinstance(widget, LibraryFolderHeader):
             name = widget.folder_name
+            if name == "未分类":
+                return
             menu.addAction("重命名歌库夹", lambda: self.rename_library_folder(name))
             menu.addAction("删除歌库夹", lambda: self.delete_library_folder(name))
             menu.exec_(QCursor.pos())
             return
         if not isinstance(widget, PlaylistItemWidget):
+            menu.addAction("全选", lambda: self.playlist_widget.selectAll())
+            menu.addAction("取消选择", lambda: self.playlist_widget.clearSelection())
+            menu.exec_(QCursor.pos())
             return
         index = widget._song_index
         menu.addAction("播放", lambda: self._play_playlist_index(index))
@@ -4598,8 +4868,15 @@ class MusicDLApp(QWidget):
             if (index + 1 < len(self.playlist_items)
                     and self.playlist_items[index + 1].get("folder", "") == folder):
                 menu.addAction("下移", lambda: self._move_playlist_song(index, 1))
-            menu.addAction("搜索/更新封面", lambda: self._lookup_metadata(
-                index, entry.get("title", ""), entry.get("singer", "")))
+        selected = self._selected_song_indexes()
+        targets = selected if index in selected else [index]
+        move_sub = menu.addMenu("归入歌库夹")
+        for name in list(self.library_folders) + [""]:
+            move_sub.addAction(name or "未分类",
+                               lambda n=name, t=targets: self._on_drop_songs_to_folder(t, n))
+        move_sub.addSeparator()
+        move_sub.addAction("新建歌库夹…", self.create_library_folder)
+        menu.addSeparator()
         menu.addAction("移除", lambda: self.remove_playlist_item(index))
         menu.addAction("完全删除（同时删除硬盘文件）",
                        lambda: self.delete_playlist_item_forever(index))
