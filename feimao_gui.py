@@ -37,7 +37,7 @@ warnings.filterwarnings("ignore")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ASSETS_DIR = os.path.join(ROOT, "assets")
 APP_NAME = "肥猫music"
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 APP_REPO = "feimao-1979/feimaomusic"
 ICON_FILE = os.path.join(ASSETS_DIR, "feimao-studio.ico")
 AVATAR_FILE = os.path.join(ASSETS_DIR, "feimao-icon.png")
@@ -49,6 +49,7 @@ DEFAULT_DOWNLOAD_DIR = os.path.join(ROOT, "downloads")
 CORE_VERSION = getattr(musicdl, "__version__", "2.14.2")
 RELEASES_URL = f"https://github.com/{APP_REPO}/releases"
 LATEST_API = f"https://api.github.com/repos/{APP_REPO}/releases/latest"
+UPDATE_FILE_API = f"https://api.github.com/repos/{APP_REPO}/contents/feimao_gui.py"
 
 SOURCES = [
     ("QQ音乐", "QQMusicClient"),
@@ -2229,12 +2230,37 @@ class MusicDLApp(QWidget):
             return
         if not tag or version_tuple(tag) <= version_tuple(APP_VERSION):
             return
-        reply = QMessageBox.information(
-            self, "发现新版本",
-            f"{APP_NAME} 有新版本：{tag}\n当前版本：v{APP_VERSION}\n\n是否前往下载？",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-        if reply == QMessageBox.Yes:
-            QDesktopServices.openUrl(QUrl(RELEASES_URL))
+        box = QMessageBox(self)
+        box.setWindowTitle("发现新版本")
+        box.setText(f"{APP_NAME} 有新版本：{tag}\n当前版本：v{APP_VERSION}\n\n是否立即更新并重启？")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.button(QMessageBox.Yes).setText("立即更新")
+        box.button(QMessageBox.No).setText("以后再说")
+        box.setDefaultButton(QMessageBox.Yes)
+        if box.exec_() == QMessageBox.Yes:
+            self._install_update()
+
+    def _install_update(self):
+        try:
+            resp = requests.get(UPDATE_FILE_API, timeout=10,
+                                headers={"Accept": "application/vnd.github+json"})
+            resp.raise_for_status()
+            content = base64.b64decode(resp.json()["content"])
+            if len(content) < 10000 or b"APP_VERSION" not in content:
+                raise RuntimeError("更新文件内容无效")
+            target = os.path.abspath(__file__)
+            tmp = target + ".new"
+            with open(tmp, "wb") as f:
+                f.write(content)
+            shutil.copy2(target, target + ".bak")
+            os.replace(tmp, target)
+        except Exception as exc:
+            QMessageBox.warning(self, "更新失败",
+                                f"自动更新失败：{str(exc)[:200]}\n请稍后重试。")
+            return
+        launcher = os.path.join(ROOT, "launch_gui.py")
+        subprocess.Popen([sys.executable, "-u", launcher], cwd=ROOT)
+        QApplication.quit()
 
     @staticmethod
     def _encode_cover(data):
