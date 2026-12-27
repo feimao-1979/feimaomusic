@@ -39,7 +39,7 @@ ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 DATA_ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else ROOT
 ASSETS_DIR = os.path.join(ROOT, "assets")
 APP_NAME = "肥猫music"
-APP_VERSION = "1.05"
+APP_VERSION = "1.1"
 APP_REPO = "feimao-1979/feimaomusic"
 ICON_FILE = os.path.join(ASSETS_DIR, "feimao-studio.ico")
 AVATAR_FILE = os.path.join(ASSETS_DIR, "feimao-icon.png")
@@ -929,7 +929,10 @@ class DownloadWorker(QThread):
 
 def version_tuple(v):
     nums = re.findall(r"\d+", v or "")
-    return tuple(int(x) for x in nums[:3]) if nums else (0,)
+    if not nums:
+        return (0, 0.0)
+    # 版本号按小数语义比较：1.0 < 1.05 < 1.1
+    return (int(nums[0]), float("0." + "".join(nums[1:])) if len(nums) > 1 else 0.0)
 
 
 class SettingsDialog(QDialog):
