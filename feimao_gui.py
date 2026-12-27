@@ -909,19 +909,6 @@ def version_tuple(v):
     return tuple(int(x) for x in nums[:3]) if nums else (0,)
 
 
-class UpdateCheckWorker(QThread):
-    result = pyqtSignal(str)
-
-    def run(self):
-        try:
-            resp = requests.get(LATEST_API, timeout=5,
-                                headers={"Accept": "application/vnd.github+json"})
-            resp.raise_for_status()
-            self.result.emit(resp.json().get("tag_name") or "")
-        except Exception:
-            self.result.emit("")
-
-
 class SettingsDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
