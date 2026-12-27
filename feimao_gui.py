@@ -34,18 +34,20 @@ from musicdl import musicdl
 
 warnings.filterwarnings("ignore")
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+FROZEN = getattr(sys, "frozen", False)
+ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+DATA_ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else ROOT
 ASSETS_DIR = os.path.join(ROOT, "assets")
 APP_NAME = "肥猫music"
-APP_VERSION = "1.1"
+APP_VERSION = "1.0"
 APP_REPO = "feimao-1979/feimaomusic"
 ICON_FILE = os.path.join(ASSETS_DIR, "feimao-studio.ico")
 AVATAR_FILE = os.path.join(ASSETS_DIR, "feimao-icon.png")
 BILIBILI_QR_FILE = os.path.join(ASSETS_DIR, "bilibili_qr.png")
 BILIBILI_URL = "https://space.bilibili.com/3747585906970445?spm_id_from=333.1007.0.0"
-CONFIG_FILE = os.path.join(ROOT, "feimao_config.json")
-LYRICS_CACHE_DIR = os.path.join(ROOT, "lyrics_cache")
-DEFAULT_DOWNLOAD_DIR = os.path.join(ROOT, "downloads")
+CONFIG_FILE = os.path.join(DATA_ROOT, "feimao_config.json")
+LYRICS_CACHE_DIR = os.path.join(DATA_ROOT, "lyrics_cache")
+DEFAULT_DOWNLOAD_DIR = os.path.join(DATA_ROOT, "downloads")
 CORE_VERSION = getattr(musicdl, "__version__", "2.14.2")
 RELEASES_URL = f"https://github.com/{APP_REPO}/releases"
 LATEST_API = f"https://api.github.com/repos/{APP_REPO}/releases/latest"
@@ -2242,24 +2244,47 @@ class MusicDLApp(QWidget):
 
     def _install_update(self):
         try:
-            resp = requests.get(UPDATE_FILE_API, timeout=10,
-                                headers={"Accept": "application/vnd.github+json"})
-            resp.raise_for_status()
-            content = base64.b64decode(resp.json()["content"])
-            if len(content) < 10000 or b"APP_VERSION" not in content:
-                raise RuntimeError("更新文件内容无效")
-            target = os.path.abspath(__file__)
-            tmp = target + ".new"
-            with open(tmp, "wb") as f:
-                f.write(content)
-            shutil.copy2(target, target + ".bak")
-            os.replace(tmp, target)
+            if FROZEN:
+                info = requests.get(LATEST_API, timeout=10,
+                                    headers={"Accept": "application/vnd.github+json"}).json()
+                asset = next((a for a in info.get("assets", [])
+                              if a["name"].lower().endswith(".exe")), None)
+                if not asset:
+                    QDesktopServices.openUrl(QUrl(RELEASES_URL))
+                    return
+                resp = requests.get(asset["browser_download_url"], timeout=60, stream=True)
+                resp.raise_for_status()
+                target = os.path.abspath(sys.executable)
+                tmp = target + ".new"
+                with open(tmp, "wb") as f:
+                    for chunk in resp.iter_content(1024 * 256):
+                        if chunk:
+                            f.write(chunk)
+                old = target + ".old"
+                if os.path.exists(old):
+                    os.remove(old)
+                os.replace(target, old)
+                os.replace(tmp, target)
+                subprocess.Popen([target], cwd=DATA_ROOT)
+            else:
+                resp = requests.get(UPDATE_FILE_API, timeout=10,
+                                    headers={"Accept": "application/vnd.github+json"})
+                resp.raise_for_status()
+                content = base64.b64decode(resp.json()["content"])
+                if len(content) < 10000 or b"APP_VERSION" not in content:
+                    raise RuntimeError("更新文件内容无效")
+                target = os.path.abspath(__file__)
+                tmp = target + ".new"
+                with open(tmp, "wb") as f:
+                    f.write(content)
+                shutil.copy2(target, target + ".bak")
+                os.replace(tmp, target)
+                launcher = os.path.join(ROOT, "launch_gui.py")
+                subprocess.Popen([sys.executable, "-u", launcher], cwd=ROOT)
         except Exception as exc:
             QMessageBox.warning(self, "更新失败",
                                 f"自动更新失败：{str(exc)[:200]}\n请稍后重试。")
             return
-        launcher = os.path.join(ROOT, "launch_gui.py")
-        subprocess.Popen([sys.executable, "-u", launcher], cwd=ROOT)
         QApplication.quit()
 
     @staticmethod
@@ -3380,7 +3405,7 @@ class MusicDLApp(QWidget):
             src_row.addWidget(chip)
             self.chips.append(chip)
         src_row.addStretch(1)
-        target_layout.addLayout(src_row)
+        # 音源行隐藏，保留 chips 供搜索逻辑使用
 
     def _make_settings_button(self):
         btn = QPushButton("设置", objectName="settings_btn")
@@ -3461,6 +3486,7 @@ class MusicDLApp(QWidget):
 
         bar = QHBoxLayout()
         self.status_label = QLabel("准备就绪", objectName="status")
+        self.status_label.setVisible(False)
         self.progress = QProgressBar(objectName="dl_progress")
         self.progress.setFixedWidth(200)
         self.progress.setTextVisible(True)
@@ -3999,6 +4025,7 @@ class MusicDLApp(QWidget):
     def build_status_bar(self):
         bar = QHBoxLayout()
         self.status_label = QLabel("准备就绪", objectName="status")
+        self.status_label.setVisible(False)
         self.progress = QProgressBar(objectName="dl_progress")
         self.progress.setFixedWidth(200)
         self.progress.setTextVisible(True)
