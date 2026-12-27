@@ -872,6 +872,7 @@ class DownloadWorker(QThread):
         self.download_dir = download_dir or get_download_dir()
 
     def run(self):
+        save_path = None
         try:
             song = self.song
             url = song.get("download_url")
@@ -900,10 +901,29 @@ class DownloadWorker(QThread):
                             pct = min(100, int(done / total * 100))
                             self.progress.emit(pct)
                             self.progress_detail.emit(pct, done, total)
+            if total and done < total:
+                raise RuntimeError(f"下载不完整（{done}/{total} 字节），请换音源重试")
+            with open(save_path, "rb") as fp:
+                head = fp.read(64)
+            if len(head) < 16 or head.lstrip()[:16].lower().startswith(
+                    (b"<html", b"<!doctype", b"<?xml", b"{\"code\"")):
+                raise RuntimeError("下载内容不是音频文件，请换音源重试")
+            try:
+                from mutagen import File as MutagenFile
+                mf = MutagenFile(save_path)
+                if mf is None or not getattr(mf, "info", None) or mf.info.length <= 0:
+                    raise RuntimeError("音频文件损坏或格式不受支持，请换音源重试")
+            except ImportError:
+                pass
             self.progress.emit(100)
             self.progress_detail.emit(100, done, total)
             self.finished_download.emit(save_path)
         except Exception as exc:
+            if save_path and os.path.isfile(save_path):
+                try:
+                    os.remove(save_path)
+                except Exception:
+                    pass
             self.failed.emit(str(exc))
 
 
@@ -2545,6 +2565,53 @@ class MusicDLApp(QWidget):
         except Exception:
             pass
 
+    def refresh_playlist(self):
+        """刷新播放列表：同步下载目录新增/失效的本地歌曲，保留已有顺序、归类和封面。"""
+        dl_dir = get_download_dir()
+        audio_exts = {".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".wma"}
+        existing = set()
+        for it in self.playlist_items:
+            url = it.get("url", "")
+            path = QUrl(url).toLocalFile() if url.startswith("file:") else (url if os.path.isfile(url) else "")
+            if path:
+                existing.add(os.path.normcase(os.path.abspath(path)))
+        removed = 0
+        for i in range(len(self.playlist_items) - 1, -1, -1):
+            url = self.playlist_items[i].get("url", "")
+            path = QUrl(url).toLocalFile() if url.startswith("file:") else (url if os.path.isfile(url) else "")
+            if path and not os.path.isfile(path):
+                if 0 <= i < self.playlist.mediaCount():
+                    self.playlist.removeMedia(i)
+                del self.playlist_items[i]
+                existing.discard(os.path.normcase(os.path.abspath(path)))
+                removed += 1
+        added = 0
+        if os.path.isdir(dl_dir):
+            for fname in sorted(os.listdir(dl_dir)):
+                if os.path.splitext(fname)[1].lower() not in audio_exts:
+                    continue
+                fpath = os.path.join(dl_dir, fname)
+                key = os.path.normcase(os.path.abspath(fpath))
+                if key in existing:
+                    continue
+                title = os.path.splitext(fname)[0]
+                parts = title.split(" - ", 1)
+                if len(parts) == 2:
+                    name, singer = parts[0].strip(), parts[1].strip()
+                    if singer.isdigit():
+                        singer = ""
+                else:
+                    name, singer = title, ""
+                tag_title, tag_artist, tag_album = read_audio_tags(fpath)
+                self.add_to_playlist(tag_title or name, tag_artist or singer,
+                                     QUrl.fromLocalFile(fpath).toString(),
+                                     album=tag_album, play_now=False)
+                existing.add(key)
+                added += 1
+        self._populate_playlist_widget()
+        self._save_playlist()
+        self.set_status(f"播放列表已刷新：新增 {added} 首，移除 {removed} 首失效歌曲")
+
     def apply_settings(self):
         app = QApplication.instance()
         if app:
@@ -2881,6 +2948,10 @@ class MusicDLApp(QWidget):
         title_row = QHBoxLayout()
         title_row.addWidget(QLabel("播放列表", objectName="section"))
         title_row.addStretch()
+        refresh_btn = QPushButton("刷新", objectName="pl_action")
+        refresh_btn.setToolTip("重新扫描下载目录，同步新增歌曲")
+        refresh_btn.clicked.connect(self.refresh_playlist)
+        title_row.addWidget(refresh_btn)
         self.pl_count = QLabel(f"{len(self.playlist_items)} 首", objectName="hint")
         title_row.addWidget(self.pl_count)
         v.addLayout(title_row)
