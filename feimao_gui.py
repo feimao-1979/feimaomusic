@@ -37,6 +37,8 @@ warnings.filterwarnings("ignore")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ASSETS_DIR = os.path.join(ROOT, "assets")
 APP_NAME = "肥猫music"
+APP_VERSION = "1.0"
+APP_REPO = "feimao-1979/feimaomusic"
 ICON_FILE = os.path.join(ASSETS_DIR, "feimao-studio.ico")
 AVATAR_FILE = os.path.join(ASSETS_DIR, "feimao-icon.png")
 BILIBILI_QR_FILE = os.path.join(ASSETS_DIR, "bilibili_qr.png")
@@ -45,8 +47,8 @@ CONFIG_FILE = os.path.join(ROOT, "feimao_config.json")
 LYRICS_CACHE_DIR = os.path.join(ROOT, "lyrics_cache")
 DEFAULT_DOWNLOAD_DIR = os.path.join(ROOT, "downloads")
 CORE_VERSION = getattr(musicdl, "__version__", "2.14.2")
-RELEASES_URL = "https://github.com/CharlesPikachu/musicdl/releases"
-LATEST_API = "https://api.github.com/repos/CharlesPikachu/musicdl/releases/latest"
+RELEASES_URL = f"https://github.com/{APP_REPO}/releases"
+LATEST_API = f"https://api.github.com/repos/{APP_REPO}/releases/latest"
 
 SOURCES = [
     ("QQ音乐", "QQMusicClient"),
@@ -234,6 +236,7 @@ QLabel#title, QLabel#dlg_title {
 QLabel#now_title { font-size: %(big_font)spt; font-weight: 700; color: %(title)s; }
 QLabel#subtitle, QLabel#now_singer { font-size: %(small_font)spt; color: %(subtitle)s; }
 QLabel#section { font-size: %(font)spt; font-weight: 600; color: %(section)s; }
+QLabel#version { font-size: %(small_font)spt; color: %(hint)s; }
 QLabel#hint { font-size: %(small_font)spt; color: %(hint)s; }
 QLabel#status { font-size: %(small_font)spt; color: %(status)s; }
 QLabel#time { font-size: %(small_font)spt; color: %(status)s; }
@@ -400,7 +403,7 @@ QLabel#bilibili_qr {
 }
 QLabel#bilibili_label {
     background: transparent; color: %(accent)s;
-    font-size: 28px; font-weight: 700;
+    font-size: 18px; font-weight: 700;
 }
 QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
 QScrollBar::handle:vertical { background: %(scroll)s; border-radius: 4px; min-height: 24px; }
@@ -441,7 +444,7 @@ QDialog QTextEdit, QMessageBox QTextEdit {
 }
 QDialogButtonBox, QDialogButtonBox QPushButton { background: transparent; }
 QTabWidget::pane {
-    background: %(card)s; border: 1px solid %(border)s; border-radius: 10px; top: -1px;
+    background: %(card)s; border: 1px solid %(border)s; border-radius: 10px; top: -1px; padding: 0;
 }
 QTabBar::tab {
     background: transparent; color: %(status)s; padding: 10px 24px;
@@ -901,18 +904,22 @@ class DownloadWorker(QThread):
             self.failed.emit(str(exc))
 
 
+def version_tuple(v):
+    nums = re.findall(r"\d+", v or "")
+    return tuple(int(x) for x in nums[:3]) if nums else (0,)
+
+
 class UpdateCheckWorker(QThread):
     result = pyqtSignal(str)
 
     def run(self):
         try:
-            resp = requests.get(LATEST_API, timeout=10,
+            resp = requests.get(LATEST_API, timeout=5,
                                 headers={"Accept": "application/vnd.github+json"})
             resp.raise_for_status()
-            tag = resp.json().get("tag_name") or "未知"
-            self.result.emit(f"最新发布版本：{tag}\n当前内核版本：{CORE_VERSION}\n如需升级，可点击「打开发布页」。")
-        except Exception as exc:
-            self.result.emit(f"检查失败：{str(exc)[:200]}")
+            self.result.emit(resp.json().get("tag_name") or "")
+        except Exception:
+            self.result.emit("")
 
 
 class SettingsDialog(QDialog):
@@ -920,7 +927,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.app = parent
         self.setWindowTitle(f"{APP_NAME} · 设置")
-        self.setMinimumSize(560, 400)
+        self.setMinimumSize(560, 480)
         self.resize(600, 440)
 
         v = QVBoxLayout(self)
@@ -945,42 +952,35 @@ class SettingsDialog(QDialog):
     def build_update_tab(self):
         w = QWidget()
         h = QHBoxLayout(w)
-        h.setContentsMargins(50, 20, 22, 20)
-        h.setSpacing(16)
+        gap = 28
+        h.setContentsMargins(gap, 16, gap, 16)
+        h.setSpacing(gap)
         left = QVBoxLayout()
-        left.setSpacing(12)
-        left.addWidget(QLabel(f"{APP_NAME}  v1.0", objectName="section"))
+        left.setSpacing(8)
+        left.addWidget(QLabel(f"{APP_NAME}  v{APP_VERSION}", objectName="section"))
         left.addWidget(QLabel(f"内置内核：musicdl {CORE_VERSION}", objectName="status"))
         left.addWidget(QLabel("检查上游项目是否发布了新版本：", objectName="hint"))
-        left.addWidget(self.app._make_bilibili_label(), alignment=Qt.AlignLeft)
-        self.update_result = QLabel("", objectName="status")
-        self.update_result.setWordWrap(True)
-        self.update_result.setVisible(False)
-        left.addWidget(self.update_result)
         left.addStretch()
-        row = QHBoxLayout()
         self.check_btn = QPushButton("检查更新", objectName="primary")
+        self.check_btn.setFixedSize(120, 40)
         self.check_btn.clicked.connect(self.check_update)
-        row.addWidget(self.check_btn)
-        row.addStretch()
-        left.addLayout(row)
-        h.addLayout(left, 3)
+        left.addWidget(self.check_btn, alignment=Qt.AlignLeft)
+        left.addSpacing(61)
+        h.addLayout(left, 1)
         h.addLayout(self.app._build_bilibili_qr_box(
-            size=186, with_label=False, align=Qt.AlignTop), 0)
-        h.addStretch(1)
+            size=186, with_label=True, align=Qt.AlignTop), 0)
         return w
 
     def check_update(self):
         self.check_btn.setEnabled(False)
-        self.update_result.setText("正在检查更新...")
+        self.check_btn.setText("检查中...")
         self.update_worker = UpdateCheckWorker()
         self.update_worker.result.connect(self.on_update_result)
         self.update_worker.start()
 
     def on_update_result(self, text):
         self.check_btn.setEnabled(True)
-        self.update_result.setText(text)
-        self.update_result.setVisible(bool(text))
+        self.check_btn.setText("检查更新")
 
     def build_ui_tab(self):
         w = QWidget()
@@ -2230,6 +2230,22 @@ class MusicDLApp(QWidget):
         self._load_saved_playlist()
         self._loading_playlist = False
         self._save_playlist()
+        QTimer.singleShot(2000, self._auto_check_update)
+
+    def _auto_check_update(self):
+        self._update_worker = UpdateCheckWorker()
+        self._update_worker.result.connect(self._on_auto_update_result)
+        self._update_worker.start()
+
+    def _on_auto_update_result(self, tag):
+        if not tag or version_tuple(tag) <= version_tuple(APP_VERSION):
+            return
+        reply = QMessageBox.information(
+            self, "发现新版本",
+            f"{APP_NAME} 有新版本：{tag}\n当前版本：v{APP_VERSION}\n\n是否前往下载？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if reply == QMessageBox.Yes:
+            QDesktopServices.openUrl(QUrl(RELEASES_URL))
 
     @staticmethod
     def _encode_cover(data):
@@ -3179,6 +3195,8 @@ class MusicDLApp(QWidget):
         hl = QHBoxLayout(header)
         hl.setContentsMargins(24, 10, 24, 10)
         hl.addStretch()
+        hl.addWidget(QLabel(f"v{APP_VERSION}", objectName="version"))
+        hl.addSpacing(14)
         min_btn = QPushButton("─", objectName="win_btn")
         min_btn.clicked.connect(self.showMinimized)
         hl.addWidget(min_btn)
@@ -3448,6 +3466,8 @@ class MusicDLApp(QWidget):
         hl = QHBoxLayout(header)
         hl.setContentsMargins(24, 10, 24, 10)
         hl.addStretch()
+        hl.addWidget(QLabel(f"v{APP_VERSION}", objectName="version"))
+        hl.addSpacing(14)
         min_btn = QPushButton("─", objectName="win_btn")
         min_btn.clicked.connect(self.showMinimized)
         hl.addWidget(min_btn)
@@ -3561,6 +3581,8 @@ class MusicDLApp(QWidget):
         hl = QHBoxLayout(header)
         hl.setContentsMargins(24, 10, 24, 10)
         hl.addStretch()
+        hl.addWidget(QLabel(f"v{APP_VERSION}", objectName="version"))
+        hl.addSpacing(14)
         min_btn = QPushButton("─", objectName="win_btn")
         min_btn.clicked.connect(self.showMinimized)
         hl.addWidget(min_btn)
@@ -3782,6 +3804,8 @@ class MusicDLApp(QWidget):
         hl = QHBoxLayout(header)
         hl.setContentsMargins(24, 10, 24, 10)
         hl.addStretch()
+        hl.addWidget(QLabel(f"v{APP_VERSION}", objectName="version"))
+        hl.addSpacing(14)
         min_btn = QPushButton("─", objectName="win_btn")
         min_btn.clicked.connect(self.showMinimized)
         hl.addWidget(min_btn)
