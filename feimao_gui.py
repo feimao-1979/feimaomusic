@@ -2162,6 +2162,9 @@ class AudioPlayer(QObject):
     def duration(self):
         return self._player.duration()
 
+    def position(self):
+        return self._player.position()
+
     def setPosition(self, pos):
         self._player.setPosition(pos)
 
