@@ -2027,8 +2027,27 @@ def decode_to_wav(src_path, wav_path, effect="原声"):
         raise RuntimeError("音频解码失败")
 
 
+class DecodeWorker(QThread):
+    """后台将本地音频解码为 WAV 缓存，避免切歌时阻塞界面。"""
+    ready = pyqtSignal(str, str)
+    failed = pyqtSignal(str, str)
+
+    def __init__(self, url, wav_path, effect, key, parent=None):
+        super().__init__(parent)
+        self.url, self.wav_path, self.effect, self.key = url, wav_path, effect, key
+
+    def run(self):
+        try:
+            tmp = self.wav_path + ".tmp"
+            decode_to_wav(QUrl(self.url).toLocalFile(), tmp, self.effect)
+            os.replace(tmp, self.wav_path)
+            self.ready.emit(self.key, QUrl.fromLocalFile(self.wav_path).toString())
+        except Exception as exc:
+            self.failed.emit(self.key, str(exc)[:300])
+
+
 class AudioPlayer(QObject):
-    """兼容 QMediaPlayer 接口；本地 MP3 等经 PyAV 转为缓存 WAV 后由 Qt 播放。"""
+    """兼容 QMediaPlayer 接口；本地音频经 ffmpeg 转为 WAV 缓存后由 Qt 播放。"""
 
     positionChanged = pyqtSignal("qint64")
     durationChanged = pyqtSignal("qint64")
@@ -2049,24 +2068,27 @@ class AudioPlayer(QObject):
         self._player.stateChanged.connect(self.stateChanged)
         self._player.error.connect(self.error)
         self._player.mediaStatusChanged.connect(self.mediaStatusChanged)
-        self._player.error.connect(self._on_media_error)
-        self._raw_url = ""
+        self._decode_worker = None
+        self._prefetch_worker = None
 
     def setPlaylist(self, playlist):
         self._playlist = playlist
         self._playlist.currentIndexChanged.connect(self._on_playlist_index)
 
-    def _decode_url(self, url):
+    def _wav_path(self, url, effect=None):
         path = QUrl(url).toLocalFile()
         os.makedirs(self._cache_dir, exist_ok=True)
         st = os.stat(path)
         key = hashlib.md5(
-            f"{path}|{st.st_size}|{int(st.st_mtime)}|{self._effect}".encode("utf-8")
+            f"{path}|{st.st_size}|{int(st.st_mtime)}|{effect or self._effect}".encode("utf-8")
         ).hexdigest()
-        wav_path = os.path.join(self._cache_dir, key + ".wav")
+        return os.path.join(self._cache_dir, key + ".wav")
+
+    def _decode_url(self, url, effect=None):
+        wav_path = self._wav_path(url, effect)
         if not os.path.isfile(wav_path):
             tmp = wav_path + ".tmp"
-            decode_to_wav(path, tmp, self._effect)
+            decode_to_wav(QUrl(url).toLocalFile(), tmp, effect or self._effect)
             os.replace(tmp, wav_path)
         return QUrl.fromLocalFile(wav_path).toString()
 
@@ -2076,28 +2098,47 @@ class AudioPlayer(QObject):
         path = QUrl(url).toLocalFile()
         if not os.path.isfile(path) or path.lower().endswith(".wav"):
             return url
-        if self._effect == "原声":
-            return url  # 原声直接播放，避免整曲解码造成切歌卡顿
         return self._decode_url(url)
 
-    def _on_media_error(self, err):
-        """原声直接播放遇到 Qt 不支持的格式时，自动回退到 ffmpeg 解码为 WAV。"""
-        if err not in (QMediaPlayer.FormatError, QMediaPlayer.ResourceError):
+    def _start_decode(self, url, wav_path, key, play=True):
+        worker = DecodeWorker(url, wav_path, self._effect, key, self)
+        if play:
+            self._decode_worker = worker
+            worker.ready.connect(lambda k, p: self._on_decoded(k, p, True))
+            worker.failed.connect(self._on_decode_failed)
+        else:
+            self._prefetch_worker = worker
+            worker.ready.connect(lambda k, p: self._on_decoded(k, p, False))
+            worker.failed.connect(lambda k, msg: None)
+        worker.start()
+
+    def _on_decoded(self, key, playable, play):
+        if not play or key != str(self._generation):
             return
-        url = self._raw_url
-        if not url or not url.startswith("file:"):
+        self._load_after_stop(key, playable)
+
+    def _on_decode_failed(self, key, msg):
+        if key != str(self._generation):
             return
-        self._raw_url = ""
-        try:
-            playable = self._decode_url(url)
-        except Exception as exc:
-            self._error_string = str(exc)[:300]
-            self.error.emit(err)
+        self._error_string = msg
+        self.error.emit(QMediaPlayer.ResourceError)
+
+    def _prefetch_next(self, index):
+        if self._playlist is None or index + 1 >= self._playlist.mediaCount():
             return
-        self._generation += 1
-        gen = self._generation
-        self._player.stop()
-        QTimer.singleShot(60, lambda: self._load_after_stop(gen, playable))
+        media = self._playlist.media(index + 1)
+        url = media.canonicalUrl().toString() if media else ""
+        if not url.startswith("file:"):
+            return
+        path = QUrl(url).toLocalFile()
+        if not os.path.isfile(path) or path.lower().endswith(".wav"):
+            return
+        wav_path = self._wav_path(url)
+        if os.path.isfile(wav_path):
+            return
+        if self._prefetch_worker and self._prefetch_worker.isRunning():
+            return
+        self._start_decode(url, wav_path, "prefetch", play=False)
 
     def set_effect(self, name):
         """切换音效并重新加载当前歌曲（保持播放位置）。"""
@@ -2138,21 +2179,26 @@ class AudioPlayer(QObject):
             return
         media = self._playlist.currentMedia()
         url = media.canonicalUrl().toString() if media else ""
-        self._raw_url = url
         self._error_string = ""
-        try:
-            playable = self._resolve_media_url(url)
-        except Exception as exc:
-            self._error_string = str(exc)[:300]
-            self.error.emit(QMediaPlayer.ResourceError)
-            return
         self._generation += 1
-        gen = self._generation
+        gen = str(self._generation)
         self._player.stop()
-        QTimer.singleShot(60, lambda: self._load_after_stop(gen, playable))
+        local = url.startswith("file:")
+        path = QUrl(url).toLocalFile() if local else ""
+        if not local or not os.path.isfile(path) or path.lower().endswith(".wav"):
+            QTimer.singleShot(60, lambda: self._load_after_stop(gen, url))
+            self._prefetch_next(index)
+            return
+        wav_path = self._wav_path(url)
+        if os.path.isfile(wav_path):
+            playable = QUrl.fromLocalFile(wav_path).toString()
+            QTimer.singleShot(60, lambda: self._load_after_stop(gen, playable))
+        else:
+            self._start_decode(url, wav_path, gen, play=True)
+        self._prefetch_next(index)
 
     def _load_after_stop(self, gen, playable):
-        if gen != self._generation:
+        if gen != str(self._generation):
             return
         self._player.setMedia(QMediaContent(QUrl(playable)))
         self._player.play()
@@ -2342,6 +2388,11 @@ class MusicDLApp(QWidget):
                     w.quit()
                     if not w.wait(1000):
                         w.terminate()
+            for w in (getattr(self.player, "_decode_worker", None),
+                      getattr(self.player, "_prefetch_worker", None)):
+                if w is not None and w.isRunning():
+                    w.quit()
+                    w.wait(1000)
             self.player.stop()
             if not getattr(self, "_loading_playlist", False):
                 self._save_playlist()
