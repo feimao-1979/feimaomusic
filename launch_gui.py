@@ -11,9 +11,22 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 LOG = os.path.join(ROOT, "launch_error.log")
+APP_USER_MODEL_ID = "FeiMao.Music.Desktop"
+
+
+def set_windows_app_id():
+    """任务栏图标/名称使用软件自己的标识，避免显示成 Python。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
 
 
 def run_gui():
+    set_windows_app_id()
     import PyQt5
     _qt5 = os.path.join(os.path.dirname(PyQt5.__file__), "Qt5")
     _plugins = os.path.join(_qt5, "plugins")
@@ -26,11 +39,16 @@ def run_gui():
     os.environ.pop("QT_QPA_PLATFORM", None)
     os.environ["PATH"] = _bin + os.pathsep + os.environ.get("PATH", "")
 
+    from PyQt5.QtGui import QIcon
     from PyQt5.QtWidgets import QApplication
-    from feimao_gui import MusicDLApp
+    from feimao_gui import APP_NAME, ICON_FILE, MusicDLApp
 
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    if os.path.isfile(ICON_FILE):
+        app.setWindowIcon(QIcon(ICON_FILE))
     gui = MusicDLApp()
     gui.showFullScreen()
     sys.exit(app.exec_())

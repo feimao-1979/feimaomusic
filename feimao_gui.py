@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """FeiMao Music desktop UI (PyQt5), powered by CharlesPikachu/musicdl."""
 import base64
+import difflib
 import hashlib
 import json
 import os
@@ -152,7 +153,7 @@ ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 DATA_ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else ROOT
 ASSETS_DIR = os.path.join(ROOT, "assets")
 APP_NAME = "肥猫music"
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
 APP_REPO = "feimao-1979/feimaomusic"
 ICON_FILE = os.path.join(ASSETS_DIR, "feimao-studio.ico")
 AVATAR_FILE = os.path.join(ASSETS_DIR, "feimao-icon.png")
@@ -165,6 +166,21 @@ CORE_VERSION = getattr(musicdl, "__version__", "2.14.2")
 RELEASES_URL = f"https://github.com/{APP_REPO}/releases"
 LATEST_API = f"https://api.github.com/repos/{APP_REPO}/releases/latest"
 UPDATE_FILE_API = f"https://api.github.com/repos/{APP_REPO}/contents/feimao_gui.py"
+APP_USER_MODEL_ID = "FeiMao.Music.Desktop"
+
+
+def set_windows_app_id():
+    """给进程一个独立的应用标识，任务栏才会使用软件自己的图标而不是 Python 的。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
+
+
+set_windows_app_id()
 
 SOURCES = [
     ("QQ音乐", "QQMusicClient"),
@@ -360,8 +376,8 @@ QLabel#cover {
     background: %(soft)s; border: 1px solid %(border)s; border-radius: 12px;
 }
 QLineEdit#search, QLineEdit#setting {
-    background: %(input_bg)s; border: 1px solid %(input_border)s; border-radius: 10px;
-    padding: 0 14px; height: 44px; font-size: %(big_font)spt; color: %(text)s;
+    background: %(input_bg)s; border: 1px solid %(input_border)s; border-radius: 8px;
+    padding: 0 10px; height: 30px; font-size: %(small_font)spt; color: %(text)s;
 }
 QLineEdit#setting { height: 36px; font-size: %(font)spt; }
 QLineEdit#search:focus { border: 1px solid %(accent)s; background: %(card)s; }
@@ -386,6 +402,10 @@ QPushButton {
     padding: 7px 14px;
     font-weight: 700;
     letter-spacing: 0.5px;
+}
+QPushButton#ghost {
+    padding: 2px 10px;
+    font-size: %(small_font)spt;
 }
 QPushButton:hover { background: %(soft_hover)s; border-color: %(accent)s; }
 QPushButton:pressed {
@@ -418,6 +438,19 @@ QPushButton#primary:pressed, QPushButton#settings_btn:pressed {
     border-bottom: 2px solid %(accent_light)s;
     border-right: 2px solid %(accent_light)s;
 }
+QPushButton#search_btn {
+    background: %(accent)s;
+    color: #FFFFFF;
+    border: 2px solid %(accent_dark)s;
+    border-top: 2px solid %(accent_light)s;
+    border-left: 2px solid %(accent_light)s;
+    border-radius: 7px;
+    padding: 2px 14px;
+    min-width: 72px;
+    font-weight: 700;
+}
+QPushButton#search_btn:hover { background: %(accent_hover)s; }
+QPushButton#search_btn:pressed { background: %(accent_dark)s; }
 QPushButton#primary:disabled {
     background: %(accent_disabled)s;
     border: 2px solid %(border)s;
@@ -458,7 +491,7 @@ QTableWidget::item:alternate { background: %(row_alt)s; }
 QTableWidget::item:hover { background: %(row_hover)s; }
 QHeaderView::section {
     background: %(head_bg)s; color: %(head_text)s; border: none;
-    border-bottom: 1px solid %(border)s; padding: 10px;
+    border-bottom: 1px solid %(border)s; padding: 4px;
     font-weight: 600; font-size: %(small_font)spt;
 }
 QProgressBar {
@@ -557,6 +590,21 @@ QDialog QLineEdit:focus, QInputDialog QLineEdit:focus {
 }
 QDialog QTextEdit, QMessageBox QTextEdit {
     background: %(input_bg)s; border: 1px solid %(input_border)s; color: %(text)s;
+}
+QComboBox#folder_pick {
+    background: %(input_bg)s;
+    border: 1px solid %(input_border)s;
+    border-radius: 8px;
+    padding: 6px 10px;
+    height: 44px;
+    font-size: %(font)spt;
+    color: %(text)s;
+}
+QComboBox#folder_pick::drop-down { border: none; width: 24px; }
+QComboBox#folder_pick QAbstractItemView {
+    background: %(card)s; color: %(text)s;
+    border: 1px solid %(border)s;
+    selection-background-color: %(accent)s; selection-color: #FFFFFF;
 }
 QDialogButtonBox, QDialogButtonBox QPushButton { background: transparent; }
 QTabWidget::pane {
@@ -1873,7 +1921,7 @@ class LibraryFolderHeader(QFrame):
     """歌库夹分组头：可折叠、播放夹内歌曲、接收拖拽进来的歌曲。"""
 
     def __init__(self, name, count, on_drop_song, on_delete=None, on_toggle=None,
-                 on_play=None, collapsed=False, on_rename=None, drop_target=None,
+                 on_play=None, collapsed=False, drop_target=None,
                  parent=None):
         super().__init__(parent)
         self.folder_name = name
@@ -1882,12 +1930,6 @@ class LibraryFolderHeader(QFrame):
         self.setFixedHeight(40)
         self._on_drop_song = on_drop_song
         self._on_toggle = on_toggle
-        self._on_rename = on_rename
-        self._toggle_timer = None
-        if on_toggle:
-            self._toggle_timer = QTimer(self)
-            self._toggle_timer.setSingleShot(True)
-            self._toggle_timer.timeout.connect(on_toggle)
         self._hover = False
         h = QHBoxLayout(self)
         h.setContentsMargins(6, 2, 8, 2)
@@ -1913,20 +1955,10 @@ class LibraryFolderHeader(QFrame):
             h.addWidget(del_btn)
 
     def mouseReleaseEvent(self, event):
-        # 松开后再延迟收放，给双击留出完整判定窗口，避免控件提前重建
-        if (event.button() == Qt.LeftButton and self._toggle_timer
+        if (event.button() == Qt.LeftButton and self._on_toggle
                 and self.childAt(event.pos()) is None):
-            self._toggle_timer.start(QApplication.doubleClickInterval() + 150)
+            self._on_toggle()
         super().mouseReleaseEvent(event)
-
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.LeftButton and self._on_rename:
-            if self._toggle_timer:
-                self._toggle_timer.stop()
-            self._on_rename()
-            event.accept()
-            return
-        super().mouseDoubleClickEvent(event)
 
     def dragEnterEvent(self, event):
         text = event.mimeData().text() if event.mimeData().hasText() else ""
@@ -2496,7 +2528,7 @@ class MusicDLApp(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("main_window")
-        self.setWindowTitle("")
+        self.setWindowTitle(APP_NAME)
         if os.path.isfile(ICON_FILE):
             self.setWindowIcon(QIcon(ICON_FILE))
         self.setMinimumSize(1060, 640)
@@ -2517,6 +2549,7 @@ class MusicDLApp(QWidget):
             x for x in CONFIG.get("collapsed_folders", []) if isinstance(x, str)
         }
         self._play_scope = None
+        self._shuffle_history = []
         self._row_to_index = {}
         self._index_to_row = {}
         self._drawer_hover_opened = False
@@ -3077,6 +3110,7 @@ class MusicDLApp(QWidget):
         idx = next((i for i, (_, n) in enumerate(PLAYBACK_MODES) if n == cur), 0)
         mode, label = PLAYBACK_MODES[(idx + 1) % len(PLAYBACK_MODES)]
         self.playlist.setPlaybackMode(mode)
+        self._shuffle_history.clear()
         CONFIG["playback_mode"] = label
         save_config()
         self._update_extra_buttons()
@@ -3094,20 +3128,6 @@ class MusicDLApp(QWidget):
                 if self.player.duration() > 0:
                     self.player.setPosition(int(val / 1000 * self.player.duration()))
             return False
-        pw = getattr(self, "playlist_widget", None)
-        if (pw is not None and event.type() == QEvent.MouseButtonDblClick
-                and event.button() == Qt.LeftButton):
-            header = obj if isinstance(obj, LibraryFolderHeader) else None
-            if header is None and obj is pw.viewport():
-                item = pw.itemAt(event.pos())
-                w = pw.itemWidget(item) if item is not None else None
-                header = w if isinstance(w, LibraryFolderHeader) else None
-            if header is not None:
-                if header._toggle_timer:
-                    header._toggle_timer.stop()
-                if header.folder_name != "未分类":
-                    self.rename_library_folder(header.folder_name)
-                return True
         if isinstance(obj, QWidget) and obj.window() is self:
             drawer = getattr(self, "playlist_drawer", None)
             if drawer is not None:
@@ -3171,25 +3191,6 @@ class MusicDLApp(QWidget):
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(10)
 
-        head = QHBoxLayout()
-        collapse = QPushButton("≡  ", objectName="ghost")
-        collapse.setToolTip("收起播放列表")
-        collapse.clicked.connect(self.toggle_playlist_drawer)
-        head.addWidget(collapse)
-        head.addStretch()
-        v.addLayout(head)
-
-        title_row = QHBoxLayout()
-        title_row.addWidget(QLabel("播放列表", objectName="section"))
-        title_row.addStretch()
-        refresh_btn = QPushButton("刷新", objectName="pl_action")
-        refresh_btn.setToolTip("重新扫描下载目录，同步新增歌曲")
-        refresh_btn.clicked.connect(self.refresh_playlist)
-        title_row.addWidget(refresh_btn)
-        self.pl_count = QLabel(f"{len(self.playlist_items)} 首", objectName="hint")
-        title_row.addWidget(self.pl_count)
-        v.addLayout(title_row)
-
         self.playlist_widget = QListWidget(objectName="playlist_list")
         self.playlist_widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.playlist_widget.setSpacing(2)
@@ -3206,20 +3207,10 @@ class MusicDLApp(QWidget):
         folder_btn = QPushButton("新建歌库夹", objectName="pl_action")
         folder_btn.setToolTip("新建一个歌库夹，可把歌曲拖进去分组")
         folder_btn.clicked.connect(self.create_library_folder)
-        clear_btn = QPushButton("清空列表", objectName="pl_action")
-        clear_btn.setToolTip("清空播放列表")
-        clear_btn.clicked.connect(self.clear_playlist)
-        del_btn = QPushButton("完全删除", objectName="pl_action")
-        del_btn.setToolTip("请先在播放列表中按住左键拖动选择歌曲")
-        del_btn.clicked.connect(self.delete_selected_playlist_item)
         pl_btns.addWidget(import_btn, 1)
         pl_btns.addWidget(folder_btn, 1)
-        pl_btns.addWidget(clear_btn, 1)
-        pl_btns.addWidget(del_btn, 1)
         v.addLayout(pl_btns)
 
-        self.delete_checked_btn = del_btn
-        self._update_delete_checked_button()
         self.playlist_drawer = drawer
         self._populate_playlist_widget()
         self._position_playlist_drawer()
@@ -3471,14 +3462,14 @@ class MusicDLApp(QWidget):
         self.set_status(f"已更换「{item.get('title', '歌曲')}」的封面")
 
     def _add_folder_header(self, name, count, on_delete=None, drop_folder=None,
-                           collapsed=False, on_play=None, on_toggle=None, on_rename=None):
+                           collapsed=False, on_play=None, on_toggle=None):
         """Insert a drop-enabled library folder header row."""
         target = name if drop_folder is None else drop_folder
         header = LibraryFolderHeader(
             name, count,
             on_drop_song=lambda idxs, _n, t=target: self._on_drop_songs_to_folder(idxs, t),
             on_delete=on_delete, on_toggle=on_toggle, on_play=on_play,
-            on_rename=on_rename, drop_target=target, collapsed=collapsed)
+            drop_target=target, collapsed=collapsed)
         list_item = QListWidgetItem()
         list_item.setFlags(Qt.NoItemFlags)
         list_item.setSizeHint(QSize(0, 40))
@@ -3510,8 +3501,9 @@ class MusicDLApp(QWidget):
         if not indexes:
             self.set_status("该歌库夹还没有歌曲，可把歌曲拖进来")
             return
-        self._play_scope = folder_name
+        self._play_scope = None
         self._play_playlist_index(indexes[0])
+        self._play_scope = folder_name
         label = folder_name or "未分类"
         self.set_status(f"正在播放「{label}」内的 {len(indexes)} 首歌曲")
 
@@ -3550,14 +3542,13 @@ class MusicDLApp(QWidget):
                 name, len(songs), collapsed=collapsed,
                 on_delete=lambda n=name: self.delete_library_folder(n),
                 on_play=lambda n=name: self._play_folder(n),
-                on_toggle=lambda n=name: self._toggle_folder_collapse(n),
-                on_rename=lambda n=name: self.rename_library_folder(n))
+                on_toggle=lambda n=name: self._toggle_folder_collapse(n))
             if not collapsed:
                 for i, item in songs:
                     self._append_playlist_song_row(i, item)
         uncategorized = [(i, it) for i, it in enumerate(self.playlist_items)
                          if i not in in_folder]
-        if self.library_folders or uncategorized:
+        if uncategorized:
             collapsed = "" in self._collapsed_folders
             self._add_folder_header(
                 "未分类", len(uncategorized), drop_folder="", collapsed=collapsed,
@@ -3566,7 +3557,6 @@ class MusicDLApp(QWidget):
             if not collapsed:
                 for i, item in uncategorized:
                     self._append_playlist_song_row(i, item)
-        self.pl_count.setText(f"{len(self.playlist_items)} 首")
         self._update_playlist_highlight(self.playlist.currentIndex())
 
     def _apply_playlist_order(self, new_order):
@@ -3864,7 +3854,7 @@ class MusicDLApp(QWidget):
         # 音源行隐藏，保留 chips 供搜索逻辑使用
 
     def _make_settings_button(self):
-        btn = QPushButton("设置", objectName="settings_btn")
+        btn = QPushButton("设置", objectName="ghost")
         btn.clicked.connect(self.open_settings)
         return btn
 
@@ -3877,19 +3867,23 @@ class MusicDLApp(QWidget):
         self.add_source_chips(v)
 
         search_row = QHBoxLayout()
-        search_row.setSpacing(10)
+        search_row.setSpacing(6)
         self.search_input = QLineEdit(objectName="search")
         self.search_input.setPlaceholderText("输入歌曲名或歌手，例如：周杰伦 晴天")
         self.search_input.returnPressed.connect(self.search)
-        self.search_btn = QPushButton("搜索", objectName="primary")
+        self.search_btn = QPushButton("搜索", objectName="search_btn")
         self.search_btn.clicked.connect(self.search)
         self.stop_btn = QPushButton("停止", objectName="ghost")
         self.stop_btn.setToolTip("停止当前搜索")
         self.stop_btn.clicked.connect(self.stop_search)
         self.stop_btn.setVisible(False)
-        search_row.addWidget(self.search_input)
-        search_row.addWidget(self.search_btn)
-        search_row.addWidget(self.stop_btn)
+        dl_sel_btn = QPushButton("下载选中", objectName="ghost")
+        dl_sel_btn.clicked.connect(self.download_selected)
+        search_row.addWidget(self.search_input, 1)
+        for btn in (self.search_btn, dl_sel_btn, self._make_settings_button(),
+                    self.stop_btn):
+            btn.setFixedHeight(30)
+            search_row.addWidget(btn)
         v.addLayout(search_row)
 
         # Search progress bar
@@ -3903,20 +3897,6 @@ class MusicDLApp(QWidget):
         self.dl_progress_box = self.build_download_progress_box()
         v.addWidget(self.dl_progress_box)
 
-        res_header = QHBoxLayout()
-        self.result_label = QLabel("搜索结果", objectName="section")
-        res_header.addWidget(self.result_label)
-        res_header.addWidget(QLabel("双击下载 · 右键可播放/加入列表", objectName="hint"))
-        res_header.addStretch()
-        res_header.addWidget(self._make_settings_button())
-        open_btn = QPushButton("打开目录", objectName="ghost")
-        open_btn.clicked.connect(self.open_download_dir)
-        res_header.addWidget(open_btn)
-        dl_sel_btn = QPushButton("下载选中", objectName="ghost")
-        dl_sel_btn.clicked.connect(self.download_selected)
-        res_header.addWidget(dl_sel_btn)
-        v.addLayout(res_header)
-
         self.table = QTableWidget()
         self.table.setColumnCount(8)
         self.table.setHorizontalHeaderLabels(["✓", "歌曲", "歌手", "专辑", "格式", "时长", "大小", "音源"])
@@ -3928,6 +3908,7 @@ class MusicDLApp(QWidget):
         self.table.setShowGrid(False)
         self.table.verticalHeader().setDefaultSectionSize(int(CONFIG["row_height"]))
         hv = self.table.horizontalHeader()
+        hv.setFixedHeight(28)
         hv.setSectionResizeMode(0, QHeaderView.Fixed)
         self.table.setColumnWidth(0, 32)
         hv.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -4412,19 +4393,23 @@ class MusicDLApp(QWidget):
         self.add_source_chips(box)
 
         search_row = QHBoxLayout()
-        search_row.setSpacing(10)
+        search_row.setSpacing(6)
         self.search_input = QLineEdit(objectName="search")
         self.search_input.setPlaceholderText("输入歌曲名或歌手，例如：周杰伦 晴天")
         self.search_input.returnPressed.connect(self.search)
-        self.search_btn = QPushButton("搜索", objectName="primary")
+        self.search_btn = QPushButton("搜索", objectName="search_btn")
         self.search_btn.clicked.connect(self.search)
         self.stop_btn = QPushButton("停止", objectName="ghost")
         self.stop_btn.setToolTip("停止当前搜索")
         self.stop_btn.clicked.connect(self.stop_search)
         self.stop_btn.setVisible(False)
-        search_row.addWidget(self.search_input)
-        search_row.addWidget(self.search_btn)
-        search_row.addWidget(self.stop_btn)
+        dl_sel_btn = QPushButton("下载选中", objectName="ghost")
+        dl_sel_btn.clicked.connect(self.download_selected)
+        search_row.addWidget(self.search_input, 1)
+        for btn in (self.search_btn, dl_sel_btn, self._make_settings_button(),
+                    self.stop_btn):
+            btn.setFixedHeight(30)
+            search_row.addWidget(btn)
         box.addLayout(search_row)
 
         # Search progress bar
@@ -4438,19 +4423,6 @@ class MusicDLApp(QWidget):
         self.dl_progress_box = self.build_download_progress_box()
         box.addWidget(self.dl_progress_box)
 
-        res_header = QHBoxLayout()
-        self.result_label = QLabel("搜索结果", objectName="section")
-        res_header.addWidget(self.result_label)
-        res_header.addWidget(QLabel("双击下载 · 右键可播放/加入列表", objectName="hint"))
-        res_header.addStretch()
-        res_header.addWidget(self._make_settings_button())
-        open_btn = QPushButton("打开目录", objectName="ghost")
-        open_btn.clicked.connect(self.open_download_dir)
-        res_header.addWidget(open_btn)
-        dl_sel_btn = QPushButton("下载选中", objectName="ghost")
-        dl_sel_btn.clicked.connect(self.download_selected)
-        res_header.addWidget(dl_sel_btn)
-        box.addLayout(res_header)
         return box
 
     def build_result_table(self):
@@ -4465,6 +4437,7 @@ class MusicDLApp(QWidget):
         table.setShowGrid(False)
         table.verticalHeader().setDefaultSectionSize(int(CONFIG["row_height"]))
         hv = table.horizontalHeader()
+        hv.setFixedHeight(28)
         hv.setSectionResizeMode(0, QHeaderView.Fixed)
         table.setColumnWidth(0, 32)
         hv.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -4492,8 +4465,71 @@ class MusicDLApp(QWidget):
         return bar
 
     # ---------------- Player logic ----------------
+    @staticmethod
+    def _norm_song_text(text, strip_brackets=False):
+        s = str(text or "").lower()
+        if strip_brackets:
+            s = re.sub(r"[（(【\[][^）)】\]]*[）)】\]]", "", s)
+        return re.sub(r"[\s\-_—·.,，。!！?？'\"`~:：/\\|]+", "", s)
+
+    def _find_similar_songs(self, title, singer):
+        """Return [(kind, entry)] for exact or near-duplicate songs already in the list."""
+        t = self._norm_song_text(title)
+        s = self._norm_song_text(singer)
+        if not t:
+            return []
+        t_plain = self._norm_song_text(title, True)
+        matches = []
+        for it in self.playlist_items:
+            nt = self._norm_song_text(it.get("title", ""))
+            if not nt:
+                continue
+            ns = self._norm_song_text(it.get("singer", ""))
+            if s and ns and s != ns and difflib.SequenceMatcher(None, s, ns).ratio() < 0.8:
+                continue
+            if nt == t:
+                kind = "同名"
+            else:
+                nt_plain = self._norm_song_text(it.get("title", ""), True)
+                short = min(len(t_plain), len(nt_plain))
+                ratio = difflib.SequenceMatcher(None, t_plain, nt_plain).ratio()
+                if short < 2 or not (ratio >= 0.8 or (short >= 3 and (
+                        t_plain in nt_plain or nt_plain in t_plain))):
+                    continue
+                kind = "相似"
+            matches.append((kind, it))
+        return matches
+
+    def _confirm_duplicate_song(self, title, singer, for_download=False):
+        """Warn when the playlist already has an identical or similar song.
+
+        Returns True to continue, False to skip (no download, no file saved).
+        """
+        matches = self._find_similar_songs(title, singer)
+        if not matches:
+            return True
+        lines = []
+        for kind, it in matches[:5]:
+            name = (it.get("title") or "未知歌曲").strip()
+            artist = (it.get("singer") or "").strip()
+            lines.append(f"• {name}" + (f" - {artist}" if artist else "") + f"（{kind}）")
+        if len(matches) > 5:
+            lines.append(f"…等共 {len(matches)} 首")
+        detail = "\n".join(lines)
+        box = QMessageBox(self)
+        box.setWindowTitle("发现同名/相似歌曲")
+        box.setText(f"播放列表中已有同名或相似歌曲：\n{detail}\n\n" +
+                    ("是否仍要下载并加入？" if for_download else "是否仍要加入播放列表？"))
+        box.setIcon(QMessageBox.Question)
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.button(QMessageBox.Yes).setText("仍然下载" if for_download else "仍然加入")
+        box.button(QMessageBox.No).setText("不下载" if for_download else "不加入")
+        box.setDefaultButton(QMessageBox.No)
+        return box.exec_() == QMessageBox.Yes
+
     def add_to_playlist(self, title, singer, media_url, album="", lyric="", cover=None,
-                        play_now=False, folder="", rebuild=True):
+                        play_now=False, folder="", rebuild=True,
+                        check_duplicate=False):
         if not media_url:
             self.set_status("该歌曲没有可播放的链接，可先下载后再播放本地文件")
             return False
@@ -4513,6 +4549,8 @@ class MusicDLApp(QWidget):
                     singer = tag_artist
                 if not album:
                     album = tag_album
+        if check_duplicate and not self._confirm_duplicate_song(title, singer):
+            return False
         index = len(self.playlist_items)
         self.playlist.addMedia(QMediaContent(QUrl(media_url)))
         self.playlist_items.append({
@@ -4524,7 +4562,6 @@ class MusicDLApp(QWidget):
             self._populate_playlist_widget()
         else:
             self._append_playlist_song_row(index, self.playlist_items[-1])
-            self.pl_count.setText(f"{len(self.playlist_items)} 首")
         self._save_playlist()
         if url_obj.isLocalFile() and not embedded_cover and title:
             self._lookup_metadata(index, title, singer)
@@ -4541,7 +4578,8 @@ class MusicDLApp(QWidget):
         album = song.get("album") or ""
         lyric = song.get("lyric") or ""
         url = song.get("download_url")
-        return self.add_to_playlist(title, singer, url, album=album, lyric=lyric, play_now=play_now)
+        return self.add_to_playlist(title, singer, url, album=album, lyric=lyric,
+                                    play_now=play_now, check_duplicate=True)
 
     def toggle_play(self):
         if self.playlist.isEmpty():
@@ -4631,11 +4669,11 @@ class MusicDLApp(QWidget):
             else:
                 self.player.stop()
         elif mode == QMediaPlaylist.Random:
-            others = [i for i in candidates if i != idx]
-            if not others:
+            target = self._pick_random_index(candidates, idx)
+            if target == idx:
                 self.player.replay()
             else:
-                self.playlist.setCurrentIndex(random.choice(others))
+                self.playlist.setCurrentIndex(target)
         else:  # QMediaPlaylist.Loop
             if len(candidates) == 1:
                 self.player.replay()
@@ -4643,12 +4681,37 @@ class MusicDLApp(QWidget):
                 nxt = candidates[(pos + 1) % len(candidates)] if pos >= 0 else candidates[0]
                 self.playlist.setCurrentIndex(nxt)
 
+    def _pick_random_index(self, candidates, current):
+        """Pick a random song from candidates, avoiding immediate repeats."""
+        pool = [i for i in candidates if i != current]
+        if not pool:
+            return current if current in candidates else (candidates[0] if candidates else None)
+        recent = set(self._shuffle_history[-min(3, len(self._shuffle_history)):])
+        fresh = [i for i in pool if i not in recent]
+        target = random.choice(fresh or pool)
+        if current in candidates:
+            self._shuffle_history.append(current)
+            if len(self._shuffle_history) > 50:
+                self._shuffle_history = self._shuffle_history[-50:]
+        return target
+
     def step_track(self, delta):
-        """Previous/next track within the current folder playback scope."""
+        """Previous/next track within the current playback scope and mode."""
         candidates = self._scope_indexes()
         if not candidates:
             return
         idx = self.playlist.currentIndex()
+        mode = self.playlist.playbackMode()
+        if mode == QMediaPlaylist.Random and len(candidates) > 1:
+            target = None
+            if delta < 0 and self._shuffle_history:
+                prev = self._shuffle_history.pop()
+                if prev in candidates and prev != idx:
+                    target = prev
+            if target is None:
+                target = self._pick_random_index(candidates, idx)
+            self._play_playlist_index(target)
+            return
         pos = candidates.index(idx) if idx in candidates else -1
         target = candidates[(pos + delta) % len(candidates)] if pos >= 0 else candidates[0]
         self._play_playlist_index(target)
@@ -4826,8 +4889,7 @@ class MusicDLApp(QWidget):
     def _play_playlist_index(self, index):
         if index is None or not (0 <= index < self.playlist.mediaCount()):
             return
-        if 0 <= index < len(self.playlist_items):
-            self._play_scope = self.playlist_items[index].get("folder", "")
+        self._play_scope = None
         row = self._index_to_row.get(index)
         if row is not None:
             self.playlist_widget.setCurrentRow(row)
@@ -4988,7 +5050,8 @@ class MusicDLApp(QWidget):
             if singer.isdigit():
                 singer = ""
             url = QUrl.fromLocalFile(path).toString()
-            if self.add_to_playlist(title, singer, url, play_now=False, rebuild=False) and first is None:
+            if self.add_to_playlist(title, singer, url, play_now=False, rebuild=False,
+                                    check_duplicate=True) and first is None:
                 first = len(self.playlist_items) - 1
         if first is not None:
             self._populate_playlist_widget()
@@ -5058,7 +5121,6 @@ class MusicDLApp(QWidget):
         self.table.setRowCount(0)
         self.done_sources = 0
         self.total_sources = len(sources)
-        self.result_label.setText("搜索结果 · 0 首")
         self.search_btn.setEnabled(False)
         self.search_btn.setText("搜索中")
         self.stop_btn.setVisible(True)
@@ -5129,7 +5191,6 @@ class MusicDLApp(QWidget):
                 if col == 6 and song.get("source") in SOURCE_COLORS:
                     item.setForeground(QColor(SOURCE_COLORS[song.get("source")]))
                 self.table.setItem(row, col + 1, item)
-        self.result_label.setText(f"搜索结果 · {len(self.records)} 首")
 
     def on_source_done(self, source, count, err):
         self.done_sources += 1
@@ -5181,6 +5242,85 @@ class MusicDLApp(QWidget):
             detail = f" · {done / 1048576:.2f} MB"
         self.dl_progress_label.setText(f"{self._download_title}{detail}")
 
+    def _choose_download_folder(self):
+        """Ask which library folder downloaded songs should be filed into.
+
+        Returns the folder name ('' = uncategorized), or None to cancel.
+        """
+        dlg = QDialog(self)
+        dlg.setWindowTitle("选择歌曲夹")
+        dlg.setMinimumWidth(320)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(12)
+        v.addWidget(QLabel("下载的歌曲归入哪个歌曲夹？", objectName="section"))
+        combo = QComboBox(objectName="folder_pick")
+        for name in self.library_folders:
+            combo.addItem(name, name)
+        combo.addItem("＋ 新建歌曲夹…", "__new__")
+        last = getattr(self, "_download_folder", "") or ""
+        idx = combo.findData(last)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        v.addWidget(combo)
+        new_edit = QLineEdit()
+        new_edit.setPlaceholderText("输入新歌曲夹名称")
+        new_edit.setVisible(combo.currentData() == "__new__")
+        v.addWidget(new_edit)
+        combo.currentIndexChanged.connect(
+            lambda: new_edit.setVisible(combo.currentData() == "__new__"))
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = QPushButton("取消")
+        ok = QPushButton("开始下载", objectName="primary")
+        cancel.clicked.connect(dlg.reject)
+        ok.clicked.connect(dlg.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        v.addLayout(row)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        val = combo.currentData()
+        if val == "__new__":
+            name = new_edit.text().strip()
+            if not name or name == "未分类" or name in self.library_folders:
+                QMessageBox.information(self, "新建歌曲夹", "名称不能为空或已存在")
+                return None
+            self.library_folders.append(name)
+            self._save_playlist()
+            self._schedule_playlist_rebuild()
+            return name
+        return val or ""
+
+    def _confirm_batch_duplicates(self, checked_list):
+        """Ask once about duplicate songs before batch download; return songs to keep."""
+        dup_items = []
+        for row, song in checked_list:
+            name = song.get("song_name") or "未知歌曲"
+            singer = song.get("singers") or ""
+            matches = self._find_similar_songs(name, singer)
+            if matches:
+                dup_items.append((row, name, singer, matches[0][0]))
+        if not dup_items:
+            return checked_list
+        lines = [f"• {name}" + (f" - {singer}" if singer else "") + f"（{kind}）"
+                 for _r, name, singer, kind in dup_items[:8]]
+        if len(dup_items) > 8:
+            lines.append(f"…等共 {len(dup_items)} 首")
+        box = QMessageBox(self)
+        box.setWindowTitle("发现同名/相似歌曲")
+        box.setText("以下待下载歌曲与播放列表中已有的歌曲同名或相似：\n" +
+                    "\n".join(lines) + "\n\n是否仍要下载这些歌曲？")
+        box.setIcon(QMessageBox.Question)
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.button(QMessageBox.Yes).setText("仍然下载")
+        box.button(QMessageBox.No).setText("跳过重复")
+        box.setDefaultButton(QMessageBox.No)
+        if box.exec_() == QMessageBox.Yes:
+            return checked_list
+        skip_rows = {r for r, *_ in dup_items}
+        return [(row, song) for row, song in checked_list if row not in skip_rows]
+
     def download_selected(self):
         # Check if any songs are checked via checkboxes
         checked = self.checked_songs()
@@ -5194,6 +5334,13 @@ class MusicDLApp(QWidget):
             return
         name = song.get("song_name") or "未知歌曲"
         singer = song.get("singers") or ""
+        if not self._confirm_duplicate_song(name, singer, for_download=True):
+            self.set_status(f"已取消下载：{name}（列表中已有同名或相似歌曲）")
+            return
+        folder = self._choose_download_folder()
+        if folder is None:
+            return
+        self._download_folder = folder
         self._start_download_ui(f"正在下载：{name} - {singer}")
         self.download_worker = DownloadWorker(song)
         self.download_worker.progress_detail.connect(self.on_download_progress)
@@ -5202,7 +5349,16 @@ class MusicDLApp(QWidget):
         self.download_worker.start()
 
     def _batch_download(self, checked_list):
-        """Download multiple songs sequentially."""
+        """Download multiple songs sequentially, skipping duplicates if requested."""
+        checked_list = self._confirm_batch_duplicates(checked_list)
+        self._batch_skipped = len(self.checked_songs()) - len(checked_list)
+        if not checked_list:
+            self.set_status(f"已跳过 {self._batch_skipped} 首同名/相似歌曲，未下载")
+            return
+        folder = self._choose_download_folder()
+        if folder is None:
+            return
+        self._download_folder = folder
         total = len(checked_list)
         self._batch_queue = list(checked_list)
         self._batch_total = total
@@ -5229,6 +5385,8 @@ class MusicDLApp(QWidget):
         msg = f"批量下载完成：{self._batch_ok}/{self._batch_total} 首成功"
         if self._batch_fail:
             msg += f"，{self._batch_fail} 首失败"
+        if getattr(self, "_batch_skipped", 0):
+            msg += f"，跳过 {self._batch_skipped} 首同名/相似歌曲"
         self.set_status(msg)
 
     def _add_downloaded_song(self, path):
@@ -5246,8 +5404,16 @@ class MusicDLApp(QWidget):
             if singer.isdigit():
                 singer = ""
         write_audio_tags(path, title=name, artist=singer, album=album)
-        self.add_to_playlist(name, singer, QUrl.fromLocalFile(path).toString(),
-                             album=album, play_now=False)
+        # 重复检测已在下载前完成；若这里仍被拒绝，删除刚下载的文件，不留硬盘垃圾
+        if not self.add_to_playlist(name, singer, QUrl.fromLocalFile(path).toString(),
+                                    album=album, play_now=False,
+                                    folder=getattr(self, "_download_folder", "") or ""):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return False
+        return True
 
     def on_batch_download_done(self, path):
         self._batch_done += 1
@@ -5269,9 +5435,11 @@ class MusicDLApp(QWidget):
 
     def on_download_done(self, path):
         self._hide_download_progress()
-        self.set_status(f"下载完成：{os.path.basename(path)}（已加入播放列表）")
-        self._add_downloaded_song(path)
-        QMessageBox.information(self, "下载完成", f"已保存到：\n{path}")
+        added = self._add_downloaded_song(path)
+        self.set_status(f"下载完成：{os.path.basename(path)}" +
+                        ("（已加入播放列表）" if added else "（未加入，已删除文件）"))
+        if added:
+            QMessageBox.information(self, "下载完成", f"已保存到：\n{path}")
 
     def on_download_failed(self, err):
         self._hide_download_progress()
@@ -5280,8 +5448,13 @@ class MusicDLApp(QWidget):
 
 
 if __name__ == "__main__":
+    set_windows_app_id()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    if os.path.isfile(ICON_FILE):
+        app.setWindowIcon(QIcon(ICON_FILE))
     w = MusicDLApp()
     w.showFullScreen()
     sys.exit(app.exec_())
